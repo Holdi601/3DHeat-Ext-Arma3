@@ -1,0 +1,86 @@
+{
+  "format": "3dheat-plugin",
+  "version": 1,
+  "id": "arma3",
+  "name": "Arma 3",
+  "kind": "game",
+  "what": "The terrains of your install as 3D levels, the vehicle catalogue and models",
+  "games": [
+    {
+      "id": "arma3",
+      "name": "Arma 3"
+    }
+  ],
+  "platforms": [
+    "windows-x64",
+    "linux-x64"
+  ],
+  "icon": "icon-64.png",
+  "programs": [
+    {
+      "id": "heat3d-arma3",
+      "repo": "Holdi601/3DHeat-Ext-Arma3",
+      "verbs": {
+        "check": [
+          "--check",
+          "--json"
+        ],
+        "status": [
+          "status",
+          "--json"
+        ],
+        "extract": [
+          "extract",
+          "{maps}",
+          "--progress-json"
+        ],
+        "catalog": [
+          "heat3d-arma3-maps",
+          "catalog"
+        ],
+        "models": [
+          "heat3d-arma3-maps",
+          "models"
+        ]
+      }
+    }
+  ],
+  "capabilities": {
+    "maps": {
+      "program": "heat3d-arma3"
+    },
+    "catalogue": {
+      "program": "heat3d-arma3",
+      "verb": "catalog"
+    },
+    "models": {
+      "program": "heat3d-arma3",
+      "verb": "models"
+    }
+  },
+  "newContent": {
+    "verb": "status",
+    "everyHours": 6,
+    "whileGameClosed": true,
+    "autoExtract": [
+      "new"
+    ]
+  },
+  "requirements": [
+    {
+      "id": "game",
+      "label": "The game installed on this computer",
+      "auto": false
+    }
+  ],
+  "detect": {
+    "steam": [
+      "Arma 3"
+    ],
+    "processes": [
+      "arma3_x64.exe",
+      "arma3.exe",
+      "arma3.x86_64"
+    ]
+  }
+}
