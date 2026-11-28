@@ -56,6 +56,12 @@ def fake_spec(game: Path):
                   games=[g], module="x")
 
 
+def age(path: Path, seconds: float) -> None:
+    """Set a file's time `seconds` into the past (outputs older than their game files: outdated)."""
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
 def run(spec, *argv, capsys):
     code = app_entry.main(spec, list(argv))
     out = capsys.readouterr().out
@@ -141,8 +147,93 @@ def test_untracked_extract_counts_as_outdated(tmp_path, capsys):
     out = tmp_path / "levels" / "fake" / "alpha"
     out.mkdir(parents=True)
     (out / "alpha.glb").write_bytes(b"old")
+    age(out / "alpha.glb", 3600)  # older than the game file it was made from
     _, text = run(fake_spec(game), "status", "--json", capsys=capsys)
     assert json.loads(text)["games"][0]["maps"][0]["state"] == "outdated"
+    assert "untracked" not in json.loads(text)["games"][0]["maps"][0]
+
+
+def test_untracked_extract_newer_than_its_sources_counts_as_current(tmp_path, capsys, quiet):
+    game = make_game(tmp_path, maps=("alpha", "bravo"))
+    out = tmp_path / "levels" / "fake"
+    for m in ("alpha", "bravo"):
+        age(game / "maps" / f"{m}.map", 7200)
+        (out / m).mkdir(parents=True)
+        (out / m / f"{m}.glb").write_bytes(b"old")
+    age(out / "bravo" / "bravo.glb", 9000)  # older than bravo.map: outdated
+    spec = fake_spec(game)
+    _, text = run(spec, "status", "--json", capsys=capsys)
+    g = json.loads(text)["games"][0]
+    by = {m["id"]: m for m in g["maps"]}
+    assert by["alpha"] == {"id": "alpha", "title": "Alpha", "state": "current", "extracted_version": None,
+                           "untracked": True}
+    assert by["bravo"]["state"] == "outdated" and "untracked" not in by["bravo"]
+    assert g["counts"]["current"] == 1 and g["counts"]["outdated"] == 1
+    assert not (out / app_manifest.NAME).exists()  # not recorded
+    # neither extract --outdated nor the unattended check replaces an untracked current output
+    run(spec, "extract", "--outdated", capsys=capsys)
+    assert (out / "alpha" / "alpha.glb").read_bytes() == b"old" and (out / "bravo" / "bravo.glb").read_bytes() == b"bravo" * 4
+    (out / "alpha" / "alpha.glb").write_bytes(b"old")
+    _, text = run(spec, "check-new", "--json", "--auto-extract", capsys=capsys)
+    assert json.loads(text)["games"][0]["auto_extracted"] == []
+    assert (out / "alpha" / "alpha.glb").read_bytes() == b"old"
+
+
+def test_adopt_hook_decides_untracked_entries(tmp_path, capsys, quiet):
+    game = make_game(tmp_path, maps=("alpha", "bravo", "charlie", "delta"))
+    out = tmp_path / "levels" / "fake"
+    for m in ("alpha", "bravo", "charlie", "delta"):
+        (out / m).mkdir(parents=True)
+        (out / m / f"{m}.glb").write_bytes(b"old")
+        age(out / m / f"{m}.glb", 3600)  # by the times alone all four would be outdated
+    (out / "catalog.json").write_text(json.dumps({"items": []}))
+    answers = {"alpha": ("1.0.0", "current"), "bravo": ("0.5.0", "current"), "charlie": ("1.0.0", "changed"),
+               "delta": None, "catalog": ("1.2.0", "current")}
+    asked = []
+
+    def adopt(root, m, o):
+        asked.append(m.id)
+        assert root == game and o == out
+        if m.id == "delta":
+            raise RuntimeError("cannot tell")  # an answer that breaks counts as no answer
+        return answers[m.id]
+
+    spec = content_spec(game)
+    spec.games[0].adopt = adopt
+    _, text = run(spec, "status", "--json", capsys=capsys)
+    g = json.loads(text)["games"][0]
+    by = {m["id"]: (m["state"], m["extracted_version"]) for m in g["maps"]}
+    assert by == {"alpha": ("current", "1.0.0"), "bravo": ("outdated", "0.5.0"), "charlie": ("changed", "1.0.0"),
+                  "delta": ("outdated", None)}
+    assert g["content"][0]["state"] == "current" and g["content"][0]["extracted_version"] == "1.2.0"
+    assert all("untracked" not in m for m in g["maps"])
+    entries = json.loads((out / app_manifest.NAME).read_text(encoding="utf-8"))["entries"]
+    assert sorted(entries) == ["alpha", "bravo", "content:catalog"]  # "changed" and unknown: not recorded
+    assert entries["alpha"]["extractor_version"] == "1.0.0" and entries["alpha"]["game_build"] == "100"
+    assert list(entries["alpha"]["sources"]) == ["maps/alpha.map"]
+    assert entries["alpha"]["outputs"] == ["fake/alpha/alpha.glb"] and entries["content:catalog"]["kind"] == "catalog"
+    # adopted entries come from the manifest from now on; the hook is asked only for untracked ones
+    asked.clear()
+    _, text = run(spec, "status", "--json", capsys=capsys)
+    assert sorted(asked) == ["charlie", "delta"]
+    by = {m["id"]: m["state"] for m in json.loads(text)["games"][0]["maps"]}
+    assert by == {"alpha": "current", "bravo": "outdated", "charlie": "changed", "delta": "outdated"}
+    # a game file changed after the adopt is noticed like after any extract
+    (game / "maps" / "alpha.map").write_bytes(b"patched")
+    _, text = run(spec, "status", "--json", capsys=capsys)
+    assert {m["id"]: m["state"] for m in json.loads(text)["games"][0]["maps"]}["alpha"] == "changed"
+
+
+def test_source_rewritten_within_the_same_tick_is_still_changed(tmp_path, capsys):
+    game = make_game(tmp_path, maps=("alpha",))
+    spec = fake_spec(game)
+    run(spec, "extract", "alpha", capsys=capsys)
+    src = game / "maps" / "alpha.map"
+    st = src.stat()
+    src.write_bytes(b"z" * st.st_size)  # same size, and the same time as recorded (a coarse clock)
+    os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns))
+    _, text = run(spec, "status", "--json", capsys=capsys)
+    assert json.loads(text)["games"][0]["maps"][0]["state"] == "changed"
 
 
 def test_game_not_found(tmp_path, capsys):
@@ -413,6 +504,7 @@ def test_untracked_catalog_counts_as_outdated(tmp_path, capsys):
     out = tmp_path / "levels" / "fake"
     out.mkdir(parents=True)
     (out / "catalog.json").write_text(json.dumps({"items": [{"id": "t1", "category": "vehicle"}]}))
+    age(out / "catalog.json", 3600)
     _, text = run(content_spec(game), "status", "--json", capsys=capsys)
     g = json.loads(text)["games"][0]
     assert g["content"][0]["state"] == "outdated"
@@ -459,12 +551,16 @@ def test_check_new_auto_extract_is_additive_only(tmp_path, capsys, quiet):
     game = make_game(tmp_path, maps=("alpha",))
     spec = content_spec(game)
     run(spec, "extract", "alpha", capsys=capsys)
-    (game / "maps" / "alpha.map").write_bytes(b"changed by an update")
+    # Same size as before; the time is set explicitly, so a coarse file clock cannot hide the update.
+    alpha_src = game / "maps" / "alpha.map"
+    alpha_src.write_bytes(b"changed by an update")
+    age(alpha_src, -10)
     (game / "maps" / "bravo.map").write_bytes(b"b")
     (game / "maps" / "charlie.map").write_bytes(b"c")
-    old = tmp_path / "levels" / "fake" / "bravo" / "bravo.glb"  # extracted before manifests: outdated
+    old = tmp_path / "levels" / "fake" / "bravo" / "bravo.glb"  # extracted before manifests, older: outdated
     old.parent.mkdir(parents=True)
     old.write_bytes(b"old")
+    age(old, 3600)
     alpha = tmp_path / "levels" / "fake" / "alpha" / "alpha.glb"
     before = alpha.read_bytes()
     code, out = run(spec, "check-new", "--json", "--auto-extract", capsys=capsys)

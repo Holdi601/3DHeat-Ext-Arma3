@@ -24,6 +24,11 @@
   records terrains extracted before that, so the window no longer calls current terrains "made by an older
   version". It writes only that record, never a level.
 - The game build is the Steam build id also when the Arma 3 folder is given (it was the program's date then).
+- Maps and content extracted before the extract record (`.heat3d-extract.json`) existed are judged by
+  the tool's own record (the kit's `adopt` hook): current ones are recorded with the version that made
+  them, changed ones are offered again; without an answer, outputs newer than their game files count as
+  current (`"untracked": true` in `status --json`). A game file rewritten within the same second as its
+  record is compared by its content.
 
 ## 0.6.0
 

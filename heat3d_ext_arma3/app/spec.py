@@ -102,6 +102,11 @@ class GameSpec:
     extract: Callable[[Path, MapSource, Path, Callable[[str], None]], list[Path]] | None = None
     #: The outputs a map has when it was extracted before manifests existed (for an untracked map).
     existing_outputs: Callable[[Path, MapSource], list[Path]] | None = None
+    #: What the tool itself knows about an untracked map or content entry whose outputs exist (extracted
+    #: before manifests existed): (install, map, out) -> (extractor version, "current" | "changed"), or
+    #: None when it cannot tell. "current" adopts it into the manifest (status writes it then); "changed"
+    #: reports it changed. Without a hook or an answer, outputs newer than every source count as current.
+    adopt: Callable[[Path, MapSource, Path], tuple[str, str] | None] | None = None
     #: Maps extracted by an extractor older than this are `outdated` (bump when the output changes).
     output_version: str = "0"
     #: Platforms the game exists on (and this tool runs on).

@@ -9,7 +9,7 @@ Comparing an install against it gives each map a state:
 - `new`       in the install, never extracted
 - `changed`   a source file differs (size or time changed, and its hash too)
 - `outdated`  extracted by an older extractor than the game's `output_version`,
-              or extracted before there was a manifest
+              or extracted before there was a manifest and older than its game files
 - `current`   nothing to do
 - `missing`   extracted once, no longer in the install (reported, never deleted)
 
@@ -17,6 +17,17 @@ Other content (a catalogue, a model pack: `GameSpec.contents`) gets the same
 states; its manifest key is `content:<id>`. The items a catalogue lists are
 compared too: ids the install holds that the extracted catalogue lacks are
 new items (`items` in the status).
+
+An untracked entry (outputs exist, no manifest entry: extracted before
+manifests existed) is first asked of the tool (`GameSpec.adopt`): "current"
+records it in the manifest (so `status` may write the manifest), "changed"
+reports it changed. Without an answer, outputs that are all newer than every
+game file they were made from count as `current` with `"untracked": true`
+(not recorded); otherwise the entry is `outdated`.
+
+A source whose size and time match the record is taken as unchanged, unless
+its time is within RACY_NS of the record (a file rewritten in the same tick
+keeps its time): then its hash decides.
 """
 
 from __future__ import annotations
@@ -35,6 +46,8 @@ STATES = ("new", "changed", "outdated", "current", "missing")
 CONTENT = "content:"
 #: At most this many item ids per kind in `items.new` (the counts are always complete).
 ITEM_IDS = 50
+#: A source modified this close to (or after) its record is hashed even when size and time match.
+RACY_NS = 2_000_000_000
 
 
 def entry_key(m: MapSource) -> str:
@@ -81,9 +94,13 @@ class MapState:
     note: str = ""
     source: MapSource | None = None
     kind: str = "map"
+    #: Outputs exist without a manifest entry and look current by their times (not recorded).
+    untracked: bool = False
 
     def as_json(self) -> dict:
         d = {"id": self.id, "title": self.title, "state": self.state, "extracted_version": self.extracted_version}
+        if self.untracked:
+            d["untracked"] = True
         if self.kind != "map":
             d = {"id": self.id, "kind": self.kind, **{k: v for k, v in d.items() if k != "id"}}
         return d
@@ -95,6 +112,8 @@ class Manifest:
         self.file = self.folder / NAME
         self.extractor = extractor
         self.entries: dict[str, dict] = {}
+        #: Entries added by `state_of` (adopted): the caller saves the manifest.
+        self.dirty = False
         try:
             data = json.loads(self.file.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("entries"), dict):
@@ -131,7 +150,8 @@ class Manifest:
         if getattr(m, "kind", "map") != "map":
             self.entries[entry_key(m)]["kind"] = m.kind
 
-    def state_of(self, game: Path, m: MapSource, g: GameSpec, out: Path) -> MapState:
+    def state_of(self, game: Path, m: MapSource, g: GameSpec, out: Path, *, build: str | None = None,
+                 levels: Path | None = None) -> MapState:
         kind = getattr(m, "kind", "map")
 
         def st(state: str, version: str | None = None) -> MapState:
@@ -139,19 +159,45 @@ class Manifest:
 
         e = self.entries.get(entry_key(m))
         if e is None:
-            return st("outdated" if existing_outputs(g, out, m) else "new")
+            outs = existing_outputs(g, out, m)
+            if not outs:
+                return st("new")
+            answer = None
+            if g.adopt is not None:
+                try:
+                    answer = g.adopt(game, m, out)
+                except Exception:
+                    answer = None
+            if isinstance(answer, (tuple, list)) and len(answer) == 2 and answer[1] in ("current", "changed"):
+                version, state = (None if answer[0] is None else str(answer[0])), answer[1]
+                if state == "changed":
+                    return st("changed", version)
+                try:
+                    self.record(game, m, outs, version, build,
+                                levels if levels is not None else Path(out).parent)
+                    self.dirty = True
+                except OSError:
+                    pass
+                return st("outdated" if older(version, g.output_version) else "current", version)
+            if _outputs_newer(outs, m.sources):
+                s = st("current")
+                s.untracked = True
+                return s
+            return st("outdated")
         version = e.get("extractor_version")
         recorded = e.get("sources") or {}
         now = {_rel(s, game): s for s in m.sources}
         if set(recorded) != set(now):
             return st("changed", version)
+        at = _iso_ns(e.get("extracted_at"))
         for rel, s in now.items():
             r = recorded[rel]
             try:
                 stat = s.stat()
             except OSError:
                 return st("changed", version)
-            if stat.st_size == r.get("size") and stat.st_mtime_ns == r.get("mtime_ns"):
+            if (stat.st_size == r.get("size") and stat.st_mtime_ns == r.get("mtime_ns")
+                    and (at is None or stat.st_mtime_ns < at - RACY_NS)):
                 continue
             # Touched: only the content says whether it changed.
             if stat.st_size != r.get("size") or sha256(s) != r.get("sha256"):
@@ -168,6 +214,25 @@ class Manifest:
                 if best is None or str(e.get("extracted_at") or "") >= str(best.get("extracted_at") or ""):
                     best = e
         return None if best is None else str(best["game_build"])
+
+
+def _iso_ns(text) -> int | None:
+    """`extracted_at` ("...Z", whole seconds) in nanoseconds since the epoch, or None."""
+    try:
+        t = _dt.datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return int(t.timestamp()) * 1_000_000_000
+
+
+def _outputs_newer(outputs: list[Path], sources: list[Path]) -> bool:
+    """Every output written after every source file changed (a source that cannot be read: False)."""
+    try:
+        newest_source = max((Path(s).stat().st_mtime_ns for s in sources), default=None)
+        oldest_output = min(Path(o).stat().st_mtime_ns for o in outputs)
+    except (OSError, ValueError):
+        return False
+    return newest_source is None or oldest_output > newest_source
 
 
 def existing_outputs(g: GameSpec, out: Path, m: MapSource) -> list[Path]:
@@ -232,14 +297,14 @@ def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) ->
         man = Manifest(out, extractor) if g.maps is not None or g.contents is not None else None
         if g.maps is not None:
             maps = g.maps(game)
-            states = [man.state_of(game, m, g, out) for m in maps]
+            states = [man.state_of(game, m, g, out, build=doc["build"], levels=levels) for m in maps]
             ids = {m.id for m in maps}
             for mid, e in sorted(man.entries.items()):
                 if mid not in ids and not mid.startswith(CONTENT):
                     states.append(MapState(mid, mid, "missing", e.get("extractor_version")))
         if g.contents is not None:
             contents = [c for c in g.contents(game) if getattr(c, "kind", "map") != "map"]
-            cstates = [man.state_of(game, c, g, out) for c in contents]
+            cstates = [man.state_of(game, c, g, out, build=doc["build"], levels=levels) for c in contents]
             ids = {entry_key(c) for c in contents}
             for key, e in sorted(man.entries.items()):
                 if key.startswith(CONTENT) and key not in ids:
@@ -252,6 +317,11 @@ def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) ->
                 doc["items"] = item_diff(install, done)
             except Exception as e:  # a catalogue that cannot be read: no item numbers, said why
                 doc["items"]["error"] = f"{type(e).__name__}: {e}"
+        if man is not None and man.dirty:
+            try:
+                man.save()  # adopted entries: extracted before manifests, confirmed by the tool
+            except OSError:
+                pass
         if man is not None and doc["build"] is not None:
             last = man.last_build()
             doc["build_changed"] = last is not None and last != str(doc["build"])
