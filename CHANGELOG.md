@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- `plugin.json`: the manifest 3DHeat's Games page reads to know what this tool does, which games it is
-  for and how to call it. The release archive carries it and the tool's icon (`icon-64.png`) beside the
-  program.
-
 ## 0.7.0
 
 - The window and command line from the shared 3DHeat app: content beside maps (state per catalogue, model pack and
@@ -29,6 +23,9 @@
   them, changed ones are offered again; without an answer, outputs newer than their game files count as
   current (`"untracked": true` in `status --json`). A game file rewritten within the same second as its
   record is compared by its content.
+- `plugin.json`: the manifest 3DHeat's Games page reads to know what this tool does, which games it is
+  for and how to call it. The release archive carries it and the tool's icon (`icon-64.png`) beside the
+  program.
 
 ## 0.6.0
 
