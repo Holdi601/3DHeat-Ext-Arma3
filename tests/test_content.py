@@ -109,3 +109,18 @@ def test_world_export_records_for_the_app(tmp_path, capsys, monkeypatch):
     assert cli.main(["all", "--install", str(root), "--levels", str(folder)]) == 0
     entries = Manifest(folder, "heat3d-arma3").entries
     assert list(entries) == ["Test"] and entries["Test"]["extractor_version"] == __version__
+
+
+def test_existing_outputs_by_kind_and_model_pack_record(tmp_path):
+    from heat3d_ext_arma3.track import track_models
+
+    out = tmp_path / "levels" / "arma3"
+    cat, models = (spec._content_source(i, i, [], k) for i, k in (("catalog", "catalog"), ("models", "models")))
+    assert spec._existing(out, cat) == [out / "catalog.json"]
+    assert spec._existing(out, models) == [tmp_path / "levels" / "model-packs" / "arma3" / "model-pack.json"]
+    assert spec._existing(out, spec.MapSource("Altis", "Altis", [])) == [out / "Altis.glb"]
+    root = tmp_path / "Arma 3"
+    _install(root)
+    # no pack yet: nothing is recorded
+    assert track_models(_game(root), spec._models_folder(out), out, log=lambda s: None) is None
+    assert not (out / ".heat3d-extract.json").exists()

@@ -2,6 +2,10 @@
 
 ## 0.7.0
 
+- The window and command line from the shared 3DHeat app: content beside maps (state per catalogue, model pack and
+  course, and the item ids new in the install), `extract --content`, and `check-new` - the unattended check the
+  3DHeat app runs every few hours while the game is not running, extracting only what is new without replacing
+  anything; a tray notice when there is something new.
 - What's new: the catalogue also lists what a soldier carries: binoculars, rangefinders, laser designators, night
   vision, map, compass, watch, radio, GPS, UAV terminals, first aid kits, medikits, toolkits and mine detectors
   (`kind` `equipment`), weapon attachments - suppressors, optics, side rails, bipods (`attachment`), backpacks with

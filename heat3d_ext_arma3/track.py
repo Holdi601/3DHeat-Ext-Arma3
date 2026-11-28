@@ -102,3 +102,31 @@ def track(game, folder: Path, log=print) -> dict[str, str]:
     if done:
         man.save()
     return done
+
+
+def track_models(game, pack: Path, folder: Path, log=print) -> str | None:
+    """The app's record of the model pack (`content:models`) when the app has none and the pack already covers every
+    vehicle of the install as the tool version that wrote it would: "current"; else None (nothing written)."""
+    import json
+
+    from .app.manifest import Manifest
+    from .app.spec import MapSource
+    from .models import check
+    from .standalone_spec import _signatures
+
+    man = Manifest(folder, SPEC_ID)
+    index = Path(pack) / "model-pack.json"
+    if "content:models" in man.entries or not index.is_file():
+        return None
+    try:
+        source = json.loads(index.read_text(encoding="utf-8")).get("source", "")
+    except (OSError, ValueError):
+        return None
+    doc = check(game, Path(pack), source)
+    if doc["missing"] or doc["outdated"]:
+        return None
+    m = MapSource("content:models", "Vehicle models", _signatures(game))
+    man.record(game.install.root, m, [index], _version(source), doc.get("packBuild"), folder.parent)
+    man.save()
+    log(f"  current   content:models ({doc['models']} models)")
+    return "current"

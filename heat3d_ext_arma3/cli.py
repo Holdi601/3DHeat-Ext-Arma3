@@ -203,13 +203,18 @@ def cmd_all(args) -> int:
 
 def cmd_track(args) -> int:
     """The extractors manager's record for terrains extracted before it kept one (writes only that record)."""
-    from .track import track
+    from .standalone_spec import _models_folder
+    from .track import track, track_models
 
     game = _open(args)
     if game is None:
         return 2
-    done = track(game, levels_folder(args))
+    folder = levels_folder(args)
+    done = track(game, folder)
+    pack = track_models(game, _models_folder(folder), folder)
     print(f"{len(done)} terrains recorded" if done else "nothing to record: every extracted terrain is recorded")
+    if pack:
+        print("the model pack recorded: it covers every vehicle")
     return 0
 
 
