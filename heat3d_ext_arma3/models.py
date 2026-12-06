@@ -17,8 +17,12 @@ Per vehicle class (`CfgVehicles`, public, a tank, car, helicopter, plane, boat o
   weapons of their own `turret.N`/`gun.N`, a turret on a turret moves with it), `rotor.N` (a helicopter's rotors,
   spinning about their axes), `gear` (wheels, tracks and suspension; an aircraft's landing gear folds away when
   its animations follow the gear), `aerial` (antennas), the rest `hull`;
-* plain colours: each face takes its texture's average colour (the `AVGC` tag every `.paa` carries, or the
-  colour of a procedural texture), the class's own textures for its hidden selections;
+* the look (`looks.py`): each face its section's texture (the class's own for its hidden selections, its
+  camouflage, kind `paint`) as the base-colour image with the first UV set, one glTF primitive per look in a part;
+  glass `BLEND`, alpha-tested textures (nets, grilles, decals) `MASK`; COLOR_0 on every primitive is the
+  texture's average colour (the `AVGC` tag every `.paa` carries, or a procedural texture's colour), so an
+  untextured or far draw keeps the colours; images at most `IMAGE_SIDE` a side, shared by all levels, JPEG unless
+  their alpha is used, shrunk until a file's images fit `IMAGE_BUDGET`;
 * true size, in the figure frame (x forward, y up, z right, metres) about the vehicle's own origin, the point the
   game places (its land contact for ground vehicles);
 * the damage model under `dm`: per hit point (`HitPoints` of the class and its turrets) the Fire Geometry
@@ -43,10 +47,15 @@ from pathlib import Path
 
 import numpy as np
 
+from .looks import Images, Looks
 from .odol import HIDE, ROTATION, ROTATION_X, ROTATION_Y, ROTATION_Z, Model, OdolError, read_model
 
 GAME = "arma3"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
+
+#: A unit file's images: longest side, and the most bytes they take together (the least-covering shrink first).
+IMAGE_SIDE = 1024
+IMAGE_BUDGET = 3_000_000
 
 #: A part over this many vertices is split (`hull`, `hull.2`, ...): the viewer packs a part's vertices in 16 bits.
 VERT_CAP = 65000
@@ -64,6 +73,8 @@ PROXY_SKIP = [
     (re.compile(r"\\ammo\\|dynamicloadout|pylon|dummyweapon"), "loadout store"),
 ]
 BLUR = re.compile(r"blur")
+#: The squad logo's placeholder texture (a vehicle shows a squad's logo there, nothing without one).
+CLAN = re.compile(r"(^|[\\/])bis_klan|[\\/]klan[\\/]|clan_?sign")
 
 VEHICLE_SIMS = {"tankx", "carx", "helicopterrtd", "helicopterx", "airplanex", "shipx", "submarinex", "motorcycle"}
 STATIC_KINDS = {"static", "static-mg", "static-at", "static-aa", "mortar", "artillery"}
@@ -132,7 +143,7 @@ class Unit:
 
 @dataclass
 class Built:
-    lods: list[dict]  # per level: part -> (vertices (n,3), triangles (m,3), colours (n,4) u8)
+    lods: list[dict]  # per level: part -> (vertices (n,3), triangles (m,3), colours (n,4) u8, uv (n,2), look per triangle (m,))
     joints: dict  # part -> extras
     dm: list  # (name, vertices, triangles, extras)
     box: tuple
@@ -258,56 +269,9 @@ def hitpoints(cls) -> list:
     return out
 
 
-# ---- colours -----------------------------------------------------------------------------------------------------
-_PROC = re.compile(r"#\(\w+,\d+,\d+,\d+\)color\(([^)]*)\)", re.I)
-
-
-class Colours:
-    """Average colours of textures, read from their `AVGC` tag (never decoding the image), cached."""
-
-    def __init__(self, fs) -> None:
-        self.fs = fs
-        self.cache: dict[str, tuple | None] = {}
-
-    def __call__(self, tex: str) -> tuple | None:
-        t = (tex or "").strip().lower()
-        if not t:
-            return None
-        if t in self.cache:
-            return self.cache[t]
-        col = None
-        m = _PROC.match(t)
-        if m:
-            parts = [p.strip() for p in m.group(1).split(",")]
-            try:
-                r, g, b = (float(parts[i]) for i in range(3))
-                a = float(parts[3]) if len(parts) > 3 else 1.0
-                col = (r, g, b, a)
-            except (ValueError, IndexError):
-                col = None
-        else:
-            head = self._head(t.lstrip("\\"))
-            i = head.find(b"GGATCGVA") if head else -1
-            if i >= 0 and i + 16 <= len(head):
-                b_, g_, r_, a_ = head[i + 12:i + 16]
-                col = (r_ / 255, g_ / 255, b_ / 255, a_ / 255)
-        self.cache[t] = col
-        return col
-
-    def _head(self, path: str) -> bytes:
-        found = self.fs.index.get(path)
-        if found is None:
-            return b""
-        pbo, key = found
-        e = pbo.entries[key]
-        if e.packed or e.encrypted:
-            try:
-                return pbo.read(key)[:256]
-            except Exception:  # noqa: BLE001 - a colour is a nicety
-                return b""
-        with pbo.path.open("rb") as fh:
-            fh.seek(e.offset)
-            return fh.read(min(256, e.size))
+# ---- colours and textures ----------------------------------------------------------------------------------------
+#: The colours and textures of the faces (`looks.Looks`; called with a texture path it gives its average colour).
+Colours = Looks
 
 
 # ---- building one model ------------------------------------------------------------------------------------------
@@ -373,10 +337,15 @@ def proxy_skip(path: str) -> str:
     return ""
 
 
-def split_part(v: np.ndarray, t: np.ndarray, c: np.ndarray, cap: int = VERT_CAP) -> list[tuple]:
+def split_part(v: np.ndarray, t: np.ndarray, c: np.ndarray, uv: np.ndarray | None = None, tl: np.ndarray | None = None,
+               cap: int = VERT_CAP) -> list[tuple]:
     """A part as pieces of at most `cap` vertices each, its triangles in their order (whole, never simplified)."""
+    if uv is None:
+        uv = np.zeros((len(v), 2), np.float32)
+    if tl is None:
+        tl = np.full(len(t), -1, np.int64)
     if len(v) <= cap:
-        return [(v, t, c)]
+        return [(v, t, c, uv, tl)]
     mark = np.full(len(v), -1, np.int64)
     starts, chunk, count = [0], 0, 0
     for k, tri in enumerate(t.tolist()):
@@ -396,7 +365,7 @@ def split_part(v: np.ndarray, t: np.ndarray, c: np.ndarray, cap: int = VERT_CAP)
         used = np.unique(tt.reshape(-1))
         remap = np.full(len(v), -1, np.int64)
         remap[used] = np.arange(len(used))
-        out.append((v[used], remap[tt], c[used]))
+        out.append((v[used], remap[tt], c[used], uv[used], tl[a:b]))
     return out
 
 
@@ -530,17 +499,19 @@ def bone_parts(model: Model, lod: int, unit: Unit, ts: list[Turret], vb: np.ndar
     return parts, joints, notes
 
 
-def _weld(v: np.ndarray, tri: np.ndarray, col: np.ndarray):
+def _weld(v: np.ndarray, tri: np.ndarray, col: np.ndarray, uv: np.ndarray, tl: np.ndarray):
     if not len(tri):
-        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64), np.zeros((0, 4), np.uint8)
+        return (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64), np.zeros((0, 4), np.uint8),
+                np.zeros((0, 2), np.float32), np.zeros(0, np.int64))
     used = np.unique(tri.reshape(-1))
-    key = np.concatenate([np.round(v[used] * 1e4).astype(np.int64), col[used].astype(np.int64)], axis=1)
+    key = np.concatenate([np.round(v[used] * 1e4).astype(np.int64), col[used].astype(np.int64),
+                          np.round(uv[used] * 1e5).astype(np.int64)], axis=1)
     _u, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
     remap = np.full(len(v), -1, np.int64)
     remap[used] = inv.reshape(-1)
     t = remap[tri]
-    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]
-    return v[used[first]], t, col[used[first]]
+    ok = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])
+    return v[used[first]], t[ok], col[used[first]], uv[used[first]], tl[ok]
 
 
 @dataclass
@@ -553,6 +524,8 @@ class _Geo:
     bone: np.ndarray
     gear: np.ndarray
     left_out: dict = field(default_factory=dict)
+    uv: np.ndarray | None = None  # (n, 2) per vertex
+    look: np.ndarray | None = None  # (m,) per triangle: the look's number (`Looks.key`), -1 none
 
 
 def _rotor_blur_selections(cls) -> set[str]:
@@ -581,6 +554,7 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
     hide_v = np.isin(vb, list(hidden)) if hidden else np.zeros(len(vb), bool)
     fsec = L.face_section()
     sec_tex = [L.textures[s.texture] if 0 <= s.texture < len(L.textures) else "" for s in L.sections]
+    sec_paint = np.zeros(len(L.sections), bool)
     # untextured sections without a material: the proxies' marker triangles (crew, flags, lights, flashes)
     drop_sec = np.array([s.texture < 0 and s.material < 0 for s in L.sections], bool)
     gear_sec = np.zeros(len(L.sections), bool)
@@ -603,6 +577,10 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
             else:
                 for s in ok:
                     sec_tex[s] = tex
+                sec_paint[ok] = True
+    for s, tex in enumerate(sec_tex):  # the squad logo's place: empty in the game unless a squad sets a logo
+        if CLAN.search(tex.lower()):
+            drop_sec[s] = True
     if air:  # a rotor's or propeller's blur disc drawn in the model itself (shown only while it turns)
         for s, tex in enumerate(sec_tex):
             if BLUR.search(tex.lower()):
@@ -651,8 +629,45 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
         tc[sec_of_tri < 0] = 128
         vcol[tri[keep].reshape(-1)] = np.repeat(tc[keep], 3, axis=0)
     tgear = ((sec_of_tri >= 0) & gear_sec[np.maximum(sec_of_tri, 0)]) if len(tri) else np.zeros(0, bool)
-    vs, ts_, cs, bs, gs = [L.vertices.astype(np.float64)], [tri[keep]], [vcol], [vb.astype(np.int64)], [tgear[keep]]
+    keyf = getattr(colours, "key", None)
+    sec_look = np.array([keyf(tex, L.materials[L.sections[s].material] if 0 <= L.sections[s].material < len(L.materials)
+                              else None, paint=bool(sec_paint[s])) if keyf else -1
+                         for s, tex in enumerate(sec_tex)] + [-1], np.int64)
+    tlook = sec_look[np.where(sec_of_tri >= 0, sec_of_tri, len(sec_tex))] if len(tri) else np.zeros(0, np.int64)
+    uv0 = L.uv if L.uv is not None else np.zeros((len(L.vertices), 2), np.float32)
+    if keyf and len(tri):  # each face in its look's colour (a section's material may carry its texture)
+        lc = np.array([colours.colour(int(x)) if x >= 0 else (0.5, 0.5, 0.5, 1.0) for x in sec_look], np.float64)
+        tc = (np.clip(lc, 0, 1) * 255).round().astype(np.uint8)[np.where(sec_of_tri >= 0, sec_of_tri, len(sec_tex))]
+        vcol[tri[keep].reshape(-1)] = np.repeat(tc[keep], 3, axis=0)
+    vs, ts_, cs, bs, gs = [L.vertices.astype(np.float64)], [], [vcol], [vb.astype(np.int64)], []
+    uvs, ls = [uv0.astype(np.float32)], []
     base = len(L.vertices)
+    # multimaterial sections (layers blended by a mask): each face its main layer's tiling texture, on corners of
+    # its own (the layers tile at their own scales)
+    main = keep.copy()
+    for s, sec in enumerate(L.sections):
+        mat = L.materials[sec.material] if keyf and 0 <= sec.material < len(L.materials) else None
+        if mat is None or sec_tex[s].strip() or not colours.is_multi(mat):
+            continue
+        sel = keep & (sec_of_tri == s)
+        if not sel.any():
+            continue
+        tt = tri[sel]
+        lk, nuv = colours.multi(mat, uv0[tt], L.uv1[tt] if L.uv1 is not None else None, paint=bool(sec_paint[s]))
+        n = len(tt)
+        cc = (np.clip(np.array([colours.colour(int(x)) for x in lk], np.float64), 0, 1) * 255).round().astype(np.uint8)
+        vs.append(L.vertices[tt.reshape(-1)].astype(np.float64))
+        cs.append(np.repeat(cc, 3, axis=0))
+        uvs.append(nuv.reshape(-1, 2).astype(np.float32))
+        bs.append(vb[tt.reshape(-1)].astype(np.int64))
+        ts_.append(base + np.arange(3 * n).reshape(-1, 3))
+        ls.append(lk)
+        gs.append(tgear[sel])
+        base += 3 * n
+        main &= ~sel
+    ts_.insert(0, tri[main])
+    ls.insert(0, tlook[main])
+    gs.insert(0, tgear[main])
     # the proxies that are part of the vehicle
     for name, tr, _sel, bone, psec in L.proxies:
         why = proxy_skip(name)
@@ -691,12 +706,15 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
         vs.append(w)
         ts_.append(t_ + base)
         cs.append(sub.c)
+        uvs.append(sub.uv)
+        ls.append(sub.look)
         bs.append(np.full(len(w), bone if bone >= 0 else -1, np.int64))
         gs.append(np.zeros(len(t_), bool))
         base += len(w)
         left["proxies drawn"] = left.get("proxies drawn", 0) + 1
     return _Geo(np.concatenate(vs), np.concatenate(ts_).astype(np.int64), np.concatenate(cs), np.concatenate(bs),
-                np.concatenate(gs), {k: v for k, v in left.items() if v})
+                np.concatenate(gs), {k: v for k, v in left.items() if v}, np.concatenate(uvs),
+                np.concatenate(ls).astype(np.int64))
 
 
 def _level_parts(model: Model, li: int, unit: Unit, ts: list[Turret], geo: _Geo) -> tuple[dict, dict, list]:
@@ -712,14 +730,15 @@ def _level_parts(model: Model, li: int, unit: Unit, ts: list[Turret], geo: _Geo)
     fig = to_figure(geo.v.astype(np.float32), model.centre)
     parts = {}
     for p in sorted(set(tpart.tolist())):
-        v, t, c = _weld(fig, tri[tpart == p], geo.c)
-        if len(t):
-            parts[p] = (v, t, c)
+        sel = tpart == p
+        w = _weld(fig, tri[sel], geo.c, geo.uv, geo.look[sel])
+        if len(w[1]):
+            parts[p] = w
     return parts, joints, notes
 
 
 def _tri_count(parts: dict) -> int:
-    return sum(len(t) for _v, t, _c in parts.values())
+    return sum(len(x[1]) for x in parts.values())
 
 
 def _fit(parts: dict, coarser: list[dict], air: bool) -> tuple[dict, list[str]]:
@@ -729,13 +748,13 @@ def _fit(parts: dict, coarser: list[dict], air: bool) -> tuple[dict, list[str]]:
     out: dict = {}
     notes: list[str] = []
     for p in sorted(parts, key=_rank):
-        v, t, c = parts[p]
+        v = parts[p][0]
         if len(v) <= VERT_CAP:
-            out[p] = (v, t, c)
+            out[p] = parts[p]
             continue
         base = p.split(".")[0]
         if base in ("hull", "aerial") or (base == "gear" and not air):
-            pieces = split_part(v, t, c)
+            pieces = split_part(*parts[p])
             n = 1
             for k, piece in enumerate(pieces):
                 if k == 0:
@@ -797,11 +816,11 @@ def build(model: Model, unit: Unit, colours: Colours, hide_tex: dict[str, str], 
     chosen = [vis[r] for r in chosen]
     # winding: outward in the figure frame (positive volume), the binarised frame is the other hand
     vol = 0.0
-    for v, t, _c in lods[0].values():
+    for v, t, *_rest in lods[0].values():
         a, b, c = v[t[:, 0]].astype(np.float64), v[t[:, 1]].astype(np.float64), v[t[:, 2]].astype(np.float64)
         vol += float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum())
     if vol < 0:
-        lods = [{p: (v, t[:, ::-1].copy(), c) for p, (v, t, c) in parts.items()} for parts in lods]
+        lods = [{p: (x[0], x[1][:, ::-1].copy(), *x[2:]) for p, x in parts.items()} for parts in lods]
     # joints into the figure frame
     out_joints: dict[str, dict] = {}
     c0 = model.centre
@@ -827,7 +846,7 @@ def build(model: Model, unit: Unit, colours: Colours, hide_tex: dict[str, str], 
             continue
         out_joints[p] = e
     dm = damage_model(model, unit, ts)
-    allv = np.concatenate([v for v, _t, _c in lods[0].values()]) if lods[0] else np.zeros((1, 3), np.float32)
+    allv = np.concatenate([x[0] for x in lods[0].values()]) if lods[0] else np.zeros((1, 3), np.float32)
     box = (allv.min(0), allv.max(0))
     return Built(lods, out_joints, dm, box, notes, chosen)
 
@@ -944,12 +963,15 @@ class _Bin:
         self.views: list[dict] = []
         self.accessors: list[dict] = []
 
-    def add(self, data: bytes, target: int) -> int:
+    def add(self, data: bytes, target: int | None) -> int:
         pad = (-self.size) % 4
         if pad:
             self.chunks.append(b"\0" * pad)
             self.size += pad
-        self.views.append({"buffer": 0, "byteOffset": self.size, "byteLength": len(data), "target": target})
+        view = {"buffer": 0, "byteOffset": self.size, "byteLength": len(data)}
+        if target:
+            view["target"] = target
+        self.views.append(view)
         self.chunks.append(data)
         self.size += len(data)
         return len(self.views) - 1
@@ -969,6 +991,28 @@ class _Bin:
                                "componentType": 5123 if idx.dtype == np.uint16 else 5125, "count": len(idx), "type": "SCALAR"})
         return {"primitives": [{"attributes": attrs, "indices": len(self.accessors) - 1, "mode": 4}]}
 
+    def looks_mesh(self, v: np.ndarray, f: np.ndarray, c: np.ndarray, uv: np.ndarray, tl: np.ndarray, images: Images,
+                   count_area: bool) -> dict:
+        """A part as one primitive per look: its own vertices, COLOR_0, TEXCOORD_0 and the look's material."""
+        prims = []
+        for lk in np.unique(tl):
+            sel = f[tl == lk]
+            used, inv = np.unique(sel.reshape(-1), return_inverse=True)
+            ff = inv.reshape(-1, 3)
+            area = 0.0
+            if count_area:
+                a, b_, c_ = (v[sel[:, k]].astype(np.float64) for k in range(3))
+                area = float(np.linalg.norm(np.cross(b_ - a, c_ - a), axis=1).sum() / 2)
+            prim = self.mesh(v[used], ff, c[used])["primitives"][0]
+            if lk >= 0:
+                q = np.ascontiguousarray(uv[used], np.float32)
+                self.accessors.append({"bufferView": self.add(q.tobytes(), 34962), "componentType": 5126,
+                                       "count": len(q), "type": "VEC2"})
+                prim["attributes"]["TEXCOORD_0"] = len(self.accessors) - 1
+                prim["material"] = images.material(int(lk), area)
+            prims.append(prim)
+        return {"primitives": prims}
+
 
 PART_ORDER = {"hull": 0, "aerial": 1, "gear": 2, "turret": 3, "gun": 4, "rotor": 5}
 
@@ -978,15 +1022,20 @@ def _rank(name: str):
     return (int(k) if k.isdigit() else 0, PART_ORDER.get(base, 9), name)
 
 
-def write_glb(path: Path, b: Built, meta: dict, asset: dict) -> int:
+def write_glb(path: Path, b: Built, meta: dict, asset: dict, looks: Looks | None = None) -> int:
+    """The unit file; with `looks` its parts carry their materials and images (one primitive per look)."""
     bin_ = _Bin()
+    images = Images(looks, IMAGE_SIDE) if looks is not None else None
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
 
-    def node(name, parent, v=None, f=None, extras=None, c=None) -> int:
+    def node(name, parent, v=None, f=None, extras=None, c=None, uv=None, tl=None, first=False) -> int:
         n: dict = {"name": name}
         if v is not None and len(f):
-            meshes.append(bin_.mesh(v, f, c))
+            if images is not None and tl is not None and uv is not None:
+                meshes.append(bin_.looks_mesh(v, f, c, uv, tl, images, first))
+            else:
+                meshes.append(bin_.mesh(v, f, c))
             n["mesh"] = len(meshes) - 1
         if extras:
             n["extras"] = extras
@@ -996,10 +1045,10 @@ def write_glb(path: Path, b: Built, meta: dict, asset: dict) -> int:
 
     for k, parts in enumerate(b.lods):
         li = node(f"lod{k}", 0, extras={"sourceLod": b.source_lods[k] if k < len(b.source_lods) else None,
-                                         "triangles": sum(len(t) for _v, t, _c in parts.values())})
+                                         "triangles": sum(len(x[1]) for x in parts.values())})
         for p in sorted(parts, key=_rank):
-            v, t, c = parts[p]
-            node(p, li, v, t, b.joints.get(p), c)
+            x = parts[p]
+            node(p, li, x[0], x[1], b.joints.get(p), x[2], *(x[3:5] if len(x) >= 5 else (None, None)), first=k == 0)
     if b.dm:
         di = node("dm", 0)
         for name, v, t, extras in b.dm:
@@ -1007,6 +1056,14 @@ def write_glb(path: Path, b: Built, meta: dict, asset: dict) -> int:
     gltf = {"asset": {"version": "2.0", "generator": asset.get("source", ""), "extras": asset}, "scene": 0,
             "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes, "buffers": [{"byteLength": bin_.size}],
             "bufferViews": bin_.views, "accessors": bin_.accessors}
+    if images is not None and images.materials:
+        gltf["materials"] = images.materials
+        enc = images.finish(IMAGE_BUDGET)
+        if enc:
+            gltf["images"] = [{"bufferView": bin_.add(data, None), "mimeType": mime} for data, mime in enc]
+            gltf["textures"] = [{"source": i, "sampler": 0} for i in range(len(enc))]
+            gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
+        gltf["buffers"] = [{"byteLength": bin_.size}]
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
     body = b"".join(bin_.chunks)
@@ -1140,7 +1197,7 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
                         "pivots": {p: j["pivot"] for p, j in b.joints.items() if "pivot" in j and p.split(".")[0] in ("turret", "gun")},
                         "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
                         "height": round(float(hi[1] - lo[1]), 3), "parts": sorted(b.lods[0]),
-                        "tris": [sum(len(t) for _v, t, _c in parts.values()) for parts in b.lods],
+                        "tris": [sum(len(x[1]) for x in parts.values()) for parts in b.lods],
                         "sourceLods": b.source_lods, "dm": len(b.dm), "notes": b.notes,
                         "mass": round(float(model.mass), 1)}
                 if b.joints:
@@ -1158,7 +1215,8 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
                     j.pop("limits", None)
                     j.pop("turret", None)
                 size = write_glb(out / fname, b, meta, {"source": source, "version": 1, "game": GAME,
-                                                        "gameBuild": game.install.build, "unit": u.id, "scale": 1})
+                                                        "gameBuild": game.install.build, "unit": u.id, "scale": 1},
+                                 looks=colours)
                 report["bytes"] += size
                 files[key] = fname
             entry = {k: v for k, v in meta.items() if k != "unit"}

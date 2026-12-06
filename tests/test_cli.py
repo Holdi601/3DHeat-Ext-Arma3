@@ -137,7 +137,8 @@ def test_end_to_end(tmp_path, capsys):
     assert town["name"] == "Testville" and town["radius"] == 100 and town["position"][2] == -160
     assert any(o["type"] == "base" and o["kind"] == "military" for o in objs)
     assert sum(o["type"] == "airfield" for o in objs) == 2
-    assert "structure" in out and "15 boxes" in out  # the trees are left out without --trees
+    # the trees are left out without --trees; models that do not read (the fixture's are heads only) are boxes
+    assert "structure" in out and "15 of 30 placed objects" in out
     code, out, _ = _run(capsys, "status", "--json", *common)
     assert json.loads(out)["worlds"][0]["state"] == "current"
     # a game update changes the terrain's archive: status calls it changed

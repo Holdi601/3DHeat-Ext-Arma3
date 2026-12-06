@@ -80,7 +80,7 @@ def test_build_parts_joints_and_frame():
     assert b.joints["gun"] == {"joint": "pitch", "pivot": [1.0, 1.9, 0.0], "parent": "turret", "limits": (-7.0, 20.0)}
     assert (parts["hull"][2][:, :3] == [204, 102, 51]).all()
     # outward faces: the hull's volume is positive in the figure frame
-    v, t, _c = parts["hull"]
+    v, t, *_rest = parts["hull"]
     a, bb, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
     assert np.einsum("ij,ij->i", a, np.cross(bb, c)).sum() > 0
     dm = {name: extras for name, _v, _t, extras in b.dm}
@@ -176,9 +176,9 @@ def _grid(n):
 def test_split_part_keeps_every_triangle():
     v, t, c = _grid(40_000)  # 80,002 vertices
     pieces = models.split_part(v, t, c)
-    assert len(pieces) == 2 and all(len(pv) <= models.VERT_CAP for pv, _pt, _pc in pieces)
-    assert sum(len(pt) for _pv, pt, _pc in pieces) == len(t)  # whole: nothing simplified or dropped
-    tris = {tuple(sorted(map(tuple, tri))) for pv, pt, _pc in pieces for tri in pv[pt].tolist()}
+    assert len(pieces) == 2 and all(len(pv) <= models.VERT_CAP for pv, *_rest in pieces)
+    assert sum(len(pt) for _pv, pt, *_rest in pieces) == len(t)  # whole: nothing simplified or dropped
+    tris = {tuple(sorted(map(tuple, tri))) for pv, pt, *_rest in pieces for tri in pv[pt].tolist()}
     assert tris == {tuple(sorted(map(tuple, tri))) for tri in v[t].tolist()}
     small = models.split_part(*_grid(10))
     assert len(small) == 1 and len(small[0][1]) == 20

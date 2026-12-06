@@ -182,6 +182,8 @@ class Material:
     diffuse: tuple
     emissive: tuple
     stages: list[str]
+    stage_gen: list[int] = field(default_factory=list)  # per stage: the number it is stored with (its TexGen)
+    texgens: list[tuple] = field(default_factory=list)  # (uv source: 1 the first UV set, 2 the second..., 12 floats)
 
 
 @dataclass
@@ -198,6 +200,8 @@ class Lod:
     proxies: list[tuple]  # (model, transform: aside, up, direction, position; selection, bone, marker section)
     bones: np.ndarray  # (n,) the skeleton bone each vertex follows most, -1 none
     properties: dict[str, str]
+    uv: np.ndarray | None = None  # (n, 2) float32, the first UV set (v down the image, as glTF), None if absent
+    uv1: np.ndarray | None = None  # (n, 2) float32, the second UV set, None if absent
 
     def triangles(self, faces=None) -> np.ndarray:
         """The faces (all, or those given) as triangles, (m, 3) vertex indices; quads split along their first diagonal."""
@@ -379,15 +383,14 @@ def read_model(data: bytes) -> Model:
                  mass, armor, skeleton, anims, anim_bones, slots, starts, ends, data)
 
 
-def _stage(r: _Reader, mv: int) -> str:
+def _stage(r: _Reader, mv: int) -> tuple[str, int]:
     if mv >= 5:
-        r.u32()
+        r.u32()  # texture filter
     t = r.z()
-    if mv >= 8:
-        r.u32()
+    gen = r.u32() if mv >= 8 else -1
     if mv >= 11:
-        r.take("B")
-    return t
+        r.take("B")  # world environment map
+    return t, gen
 
 
 def _read_lod(model: Model, i: int) -> Lod:
@@ -427,12 +430,12 @@ def _read_lod(model: Model, i: int) -> Lod:
             r.take("2I")
         nst = r.count(4, 1000)
         ntg = r.count(4, 1000) if mv > 7 else 0
-        stages = [_stage(r, mv) for _ in range(nst)]
-        for _ in range(ntg):
-            r.take("I12f")
+        st = [_stage(r, mv) for _ in range(nst)]
+        gens = [r.take("I12f") for _ in range(ntg)]
         if mv >= 10:
-            stages.append(_stage(r, mv))
-        materials.append(Material(mname, cols[2], cols[0], stages))
+            st.append(_stage(r, mv))
+        materials.append(Material(mname, cols[2], cols[0], [x[0] for x in st], [x[1] for x in st],
+                                  [(g[0], tuple(g[1:])) for g in gens]))
     r.compressed(2 if ver < 69 else 4)  # edges: source model indices
     r.compressed(2 if ver < 69 else 4)  # edges: vertex indices
     nfaces = r.count(4)
@@ -499,16 +502,21 @@ def _read_lod(model: Model, i: int) -> Lod:
     r.take("I")  # size of what follows
     if ver >= 50:
         r.condensed(4)  # clip flags
-    r.take("4f")
-    r.condensed(4)  # first UV set
+    uv_box = r.take("4f")
+    uv_raw = r.condensed(4)  # first UV set
     nuv = r.count(1, 64)
-    for _ in range(max(0, nuv - 1)):
-        r.take("4f")
-        r.condensed(4)
+    uv1_box, uv1_raw = None, b""
+    for k in range(max(0, nuv - 1)):
+        box_k = r.take("4f")
+        raw_k = r.condensed(4)
+        if k == 0:
+            uv1_box, uv1_raw = box_k, raw_k
     pos = r.compressed(12)
     verts = np.frombuffer(pos, "<f4").reshape(-1, 3).astype(np.float32)
     if len(verts) != nverts:
         raise OdolError(f"level {i}: {len(verts):,} positions for {nverts:,} vertices")
+    uv = decode_uv(uv_raw, uv_box, len(verts))
+    uv1 = decode_uv(uv1_raw, uv1_box, len(verts)) if uv1_box else None
     r.condensed(4)  # normals
     r.compressed(8)  # tangents
     refs = r.compressed(12)
@@ -536,4 +544,15 @@ def _read_lod(model: Model, i: int) -> Lod:
         if max(f) >= nv:
             raise OdolError(f"level {i}: a face points past its {nv:,} vertices")
     return Lod(i, model.resolutions[i], lod_kind(model.resolutions[i]), verts, faces, sections, selections, textures,
-               materials, proxies, bones, props)
+               materials, proxies, bones, props, uv, uv1)
+
+
+def decode_uv(raw: bytes, box: tuple, n: int) -> np.ndarray | None:
+    """A UV set as stored from ODOL 45 on: per vertex two signed 16-bit numbers spanning the set's box (min u, min v,
+    max u, max v) from -32767 to 32767."""
+    if len(raw) != 4 * n or not n:
+        return None
+    q = np.frombuffer(raw, "<i2").reshape(-1, 2).astype(np.float64)
+    lo = np.array(box[:2], np.float64)
+    span = np.array(box[2:], np.float64) - lo
+    return (lo + (q + 32767.0) / 65534.0 * span).astype(np.float32)

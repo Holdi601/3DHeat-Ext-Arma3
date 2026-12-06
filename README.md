@@ -3,7 +3,7 @@
 **What is it?** This tool turns the terrains of your own Arma 3 install - the
 base game's and those of the DLCs you have - into 3D levels for the
 [3DHeat](https://github.com/Holdi601/3DHeat) viewer: the ground and the sea,
-the road network, every placed building and object as a box of its own size,
+the road network, every placed building and object as its own model in its own textures,
 the towns, military areas and airfields as a layout, the game's vehicles,
 weapons and factions as a catalogue, and every vehicle's own model as a local
 model pack.
@@ -76,7 +76,10 @@ are for scripts; the 3DHeat app's Extractors panel installs, updates and runs it
 |---|---|
 | `--max-grid N` | the glb's most height samples a side (default 2049 beside the tiled terrain, 4097 without it) |
 | `--no-terrain` | leave out the tiled terrain (then the glb is the level, at up to 4097 samples a side) |
-| `--trees` | also place vegetation (as boxes) |
+| `--trees` | also place vegetation (trees and bushes; within the level's triangle budget, after the buildings) |
+| `--boxes` | the placed objects as boxes of their size, as before 0.9.0 |
+| `--area W,S,E,N` | only this piece of the terrain (west, south, east, north in metres; no tiled terrain), for a quick look |
+| `--level-tris N` | the placed objects' triangles in all, at most (default 12,000,000) |
 | `--no-structures`, `--no-roads` | leave out the placed objects, the road network |
 | `--mod FOLDER` | also read a mod folder (repeatable), for terrains a mod brings |
 
@@ -88,7 +91,7 @@ world); the message says what to do.
 | File | What it is |
 |---|---|
 | `<World>.terrain.json`, `<World>.terrain.bin` | the terrain tiled for streaming: every height sample in a pyramid of levels (7.5, 15, 30 m ... apart on Altis), 128 x 128 cells a tile, each tile one byte range; what the ground is per sample (beach, low ground, slopes, rock, high ground, sea floor, roads); every placed object as a 20-byte record per square of about a kilometre. The viewer draws this one when it is there: the ground near the camera in full detail, coarser further off, loaded as you look round. Format: `heat3d_ext_arma3/terrain.py` |
-| `<World>.glb` | `ground:<World>` (the height grid, coloured by beach, low ground, slopes, rock, high ground), `water:<World>` (the sea), `road:<World>` (the road network), `structure:<World>` (placed objects as boxes) |
+| `<World>.glb` | `ground:<World>` (the height grid, coloured by beach, low ground, slopes, rock, high ground), `water:<World>` (the sea), `road:<World>` (the road network), `structure:<model>` (each placed object as a node: its model's mesh, shared by every placement, and where the terrain places it; see below) |
 | `<World>.json` | the world's name, display name, DLC, size, sample spacing and frame |
 | `<World>.layouts.json` | towns, military areas, other named places and airfields ([layouts](https://holdi601.github.io/3DHeat/level-layouts.html)) |
 | `manifest.json` | every level written: id, game build, the fingerprints of the archives it came from, extractor and level-format version, files |
@@ -130,8 +133,17 @@ vehicle class of the install - each:
   axes model.cfg gives them), further armed turrets numbered, rotors spinning
   about their axes (the two rotors of a coaxial pair the opposite ways), wheels, tracks and landing gear (an aircraft's folding
   away in flight), antennas;
-- in plain colours: each surface its texture's average colour, the class's
-  own textures for its camouflage;
+- in the game's textures: each surface its texture (the base colour, `_co` /
+  `_ca`) through the model's UVs, one glTF primitive per texture and material
+  in a part; the class's own textures for its camouflage (material kind
+  `paint`); glass see-through (`BLEND`, kind `glass`), alpha-tested textures
+  (nets, grilles, decals with holes) cut out (`MASK`); every primitive also
+  carries its texture's average colour (`COLOR_0`) for a far or untextured
+  draw. Images are at most 1024 pixels a side, JPEG (PNG where alpha is used),
+  each once per file and shared by the three levels, at most about 3 MB per
+  file (the textures covering least of the model shrink first); a texture
+  that is missing or does not read leaves its colour only. The squad logo's
+  place is left empty, as in the game without a squad;
 - with its damage model: each hit point (`HitHull`, `HitEngine`,
   `HitLTrack`, `HitTurret`, `HitGun`...) as the Fire Geometry component it
   names (or as spheres of its radius about its points), with its hit points,
@@ -148,13 +160,31 @@ file. A game update that changes a model or class rebuilds only those
 The models are read from your install by this project's own reader of the
 binarised model format (version 73); Arma 3 Tools are not needed.
 
+## Placed objects in their textures
+
+A level's buildings, walls, rocks, props and (with `--trees`) vegetation are
+drawn as their own models in their textures, each model once in the file and
+placed wherever the terrain puts it (a glTF node per placement with its
+matrix). A model is drawn at one of its own levels of detail, the finest
+within a triangle budget (6,000 for models over 8 m across, 1,200 for smaller
+ones, 400 for vegetation); a whole island holds more than a browser draws, so
+the budgets halve together until the placed objects fit 12 million triangles
+(`--level-tris`) - buildings and other objects first, vegetation in what they
+leave - and at a sixteenth of a budget the smallest objects are left out
+(and past 300,000 placements). A multimaterial (the layered walls, roofs and
+rocks: four tiling textures blended by a mask) gives each face its main
+layer's texture, tiling at the layer's scale. Images are at most 512 pixels
+a side (256 when a level has more than 400), JPEG unless their alpha cuts out
+leaves or fences (PNG, `MASK`), together at most 150 MB. The ground keeps its
+colour map. A model that does not read is drawn as its box.
+
 ## What it reads
 
 The PBO archives of your own install (base game, DLC folders, and mod folders
 you name), read only: their configuration (`config.bin`), string tables, the
 binarised terrain (`.wrp`), the road network (`roads.shp`), the binarised
-models (`.p3d`) and the average-colour tag at the head of each texture
-(`.paa`; the images themselves are not read). Encrypted archives (`.ebo`) and encrypted entries are left
+models (`.p3d`) with their materials, and the textures (`.paa`, DXT1/DXT5 and
+the plain formats, packed or not; only the mip level a file needs is unpacked). Encrypted archives (`.ebo`) and encrypted entries are left
 alone and listed; signatures are not touched. Nothing is written into the
 game's folder.
 

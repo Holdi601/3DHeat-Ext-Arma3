@@ -131,6 +131,19 @@ def cmd_worlds(args) -> int:
     return 0
 
 
+def _area(text: str | None):
+    """`west,south,east,north` in metres -> a tuple, or None."""
+    if not text:
+        return None
+    try:
+        v = tuple(float(x) for x in text.split(","))
+    except ValueError:
+        raise SystemExit("--area wants west,south,east,north in metres, e.g. 2500,5600,3000,6100") from None
+    if len(v) != 4 or v[2] <= v[0] or v[3] <= v[1]:
+        raise SystemExit("--area wants west,south,east,north in metres, e.g. 2500,5600,3000,6100")
+    return v
+
+
 def _export_one(game, world, args, folder: Path) -> int:
     from . import layouts as lay
     from .level import export
@@ -140,7 +153,8 @@ def _export_one(game, world, args, folder: Path) -> int:
     try:
         report, files, wrp = export(game, world, folder, max_grid=args.max_grid, trees=args.trees,
                                     structures=not args.no_structures, roads=not args.no_roads,
-                                    terrain=not args.no_terrain)
+                                    terrain=not args.no_terrain, meshes=not getattr(args, "boxes", False),
+                                    area=_area(getattr(args, "area", None)), level_tris=getattr(args, "level_tris", None))
     except (WrpError, KeyError, ValueError) as exc:
         print(f"{world.id}: not exported: {exc}", file=sys.stderr)
         return 1
@@ -158,7 +172,12 @@ def _export_one(game, world, args, folder: Path) -> int:
     print(f"  ground     {report.ground:>10,} triangles, {report.size:,.0f} m square, {report.spacing:g} m apart")
     print(f"  water      {report.water:>10,} triangles")
     print(f"  roads      {report.roads:>10,} segments")
-    print(f"  structure  {report.structures:>10,} boxes of {report.objects:,} placed objects")
+    if getattr(report, "objects_drawn", None):
+        d = report.objects_drawn
+        print(f"  structure  {d['placed']:>10,} of {report.objects:,} placed objects as {d['models']:,} models in their "
+              f"textures, {d['triangles']:,} triangles, {d['images']:,} images ({d['image bytes'] / 1e6:,.1f} MB)")
+    else:
+        print(f"  structure  {report.structures:>10,} boxes of {report.objects:,} placed objects")
     if report.terrain:
         t = report.terrain
         print(f"  tiled      {t['tiles']:>10,} tiles in {t['levels']} levels, {t['bytes'] / 1e6:,.1f} MB, "
@@ -425,7 +444,12 @@ def parser() -> argparse.ArgumentParser:
                              help="the glb's most height samples per side (default 2049 with the tiled terrain, else 4097)")
     export_opts.add_argument("--no-terrain", action="store_true",
                              help="leave out the tiled terrain (<World>.terrain.json/.bin) the viewer streams")
-    export_opts.add_argument("--trees", action="store_true", help="also place vegetation (as boxes)")
+    export_opts.add_argument("--trees", action="store_true", help="also place vegetation (trees, bushes, rocks' plants)")
+    export_opts.add_argument("--boxes", action="store_true",
+                             help="the placed objects as boxes of their size (before 0.9.0) instead of their own models")
+    export_opts.add_argument("--area", help="only this piece of the terrain: west,south,east,north in metres (no tiled terrain)")
+    export_opts.add_argument("--level-tris", type=int, default=None,
+                             help="the placed objects' triangles in all, at most (default 12,000,000)")
     export_opts.add_argument("--no-structures", action="store_true", help="leave out the placed objects")
     export_opts.add_argument("--no-roads", action="store_true", help="leave out the road network")
     p = sub.add_parser("world", parents=[common, export_opts], help="one terrain as a level")

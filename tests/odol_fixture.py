@@ -170,7 +170,25 @@ def build_model(proxies=()) -> bytes:
     return head + info + abody + struct.pack(f"<{n}I", *starts) + struct.pack(f"<{n}I", *ends) + b"\x01" * n + body
 
 
-def build_paa(rgba=(200, 100, 50, 255)) -> bytes:
-    """The head of a texture with its average colour tag (the image itself is never read)."""
+def dxt1_block(rgb) -> bytes:
+    """One DXT1 block of a single colour (both end colours the same, every index 0)."""
+    r, g, b = rgb
+    c = ((r * 31 + 127) // 255) << 11 | ((g * 63 + 127) // 255) << 5 | ((b * 31 + 127) // 255)
+    return struct.pack("<HHI", c, c, 0)
+
+
+def build_paa(rgba=(200, 100, 50, 255), sizes=(8, 4), packed=True, tags=True) -> bytes:
+    """A DXT1 texture of one colour: its average colour tag, an empty palette and a mip level per size (the first
+    LZO1X packed when `packed`)."""
     r, g, b, a = rgba
-    return struct.pack("<H", 0xFF01) + b"GGATCGVA" + struct.pack("<I", 4) + bytes([b, g, r, a]) + b"\0" * 32
+    out = struct.pack("<H", 0xFF01)
+    if tags:
+        out += b"GGATCGVA" + struct.pack("<I", 4) + bytes([b, g, r, a])
+    out += struct.pack("<H", 0)  # palette
+    for k, n in enumerate(sizes):
+        data = dxt1_block((r, g, b)) * (max(1, n // 4) ** 2)
+        w = n
+        if packed and k == 0:
+            data, w = lzo1x_literal(data), n | 0x8000
+        out += struct.pack("<HH", w, n) + len(data).to_bytes(3, "little") + data
+    return out + struct.pack("<HH", 0, 0)

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0
+
+- Textures: vehicle models and levels are drawn in the game's own textures. The texture reader (`paa.py`) decodes
+  DXT1/DXT5 and the plain formats, LZO and LZSS packed, unpacking only the mip level needed; the model reader keeps
+  the UV sets and the materials' stages and texture transforms.
+- Model pack (format 4): each part has one primitive per texture and material, with TEXCOORD_0, COLOR_0 (the
+  texture's average colour) and a glTF material: the base-colour image (JPEG, PNG where alpha is used, at most
+  1024 px, shared by the three levels, about 3 MB per file at most), `MASK` for nets and grilles, `BLEND` and kind
+  `glass` for glass, kind `paint` for the class's camouflage textures, kind `light` for lamps. The squad logo's
+  place is left empty.
+- Levels (level format 3): the placed objects are their own models in their textures (a mesh per model, a node per
+  placement) instead of boxes, within a triangle budget (12 million, `--level-tris`), buildings first, vegetation
+  (`--trees`) after; multimaterial walls, roofs and rocks take each face's main layer, tiling. `--boxes` keeps the
+  old boxes, `--area W,S,E,N` writes just a piece of a terrain.
+
 ## 0.8.0
 
 - Vehicle models look like the game's: `lod0` is the model's finest visual level whole, `lod1` the game's next

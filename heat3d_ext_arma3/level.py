@@ -54,6 +54,7 @@ class Report:
     objects: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     terrain: dict | None = None
+    objects_drawn: dict | None = None
     notes: list[str] = field(default_factory=list)
 
     def skip(self, why: str, n: int = 1) -> None:
@@ -248,8 +249,12 @@ GLB_GRID_WITH_TERRAIN = 2049
 
 
 def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = None, trees: bool = False,
-           structures: bool = True, roads: bool = True, terrain: bool = True,
+           structures: bool = True, roads: bool = True, terrain: bool = True, meshes: bool = True,
+           area: tuple[float, float, float, float] | None = None, level_tris: int | None = None,
            log=print) -> tuple[Report, list[Path], Wrp]:
+    """Writes the level. `meshes`: the placed objects as their own models in their textures (`levelobjects.py`),
+    else as boxes; `area` (west, south, east, north in metres) writes only that piece of the terrain (no tiled
+    terrain), for samples."""
     from heat3d_gamefiles.glb import Part, write_glb
 
     started = time.time()
@@ -262,20 +267,28 @@ def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = No
         max_grid = GLB_GRID_WITH_TERRAIN if terrain else 4097
     step = max(1, -(-(wrp.map_size[0]) // (max_grid - 1)))
     heights = wrp.heights
-    h = heights[::step, ::step]
+    r0 = c0 = 0
+    if area is not None:
+        step, terrain = 1, False
+        c0, r0 = (max(0, int(area[0] // spacing)), max(0, int(area[1] // spacing)))
+        c1 = min(heights.shape[1] - 1, int(-(-area[2] // spacing)))
+        r1 = min(heights.shape[0] - 1, int(-(-area[3] // spacing)))
+        h = heights[r0:r1 + 1, c0:c1 + 1]
+    else:
+        h = heights[::step, ::step]
     report.spacing = spacing * step
     rows, cols = h.shape
-    east = np.arange(cols) * spacing * step
-    north = np.arange(rows) * spacing * step
+    east = (c0 + np.arange(cols)) * spacing * step
+    north = (r0 + np.arange(rows)) * spacing * step
     grid = _to_level(np.broadcast_to(east[None, :], h.shape), h, np.broadcast_to(north[:, None], h.shape)).reshape(-1, 3)
     index = np.arange(rows * cols).reshape(rows, cols)
     a, b, c, d = index[:-1, :-1], index[:-1, 1:], index[1:, :-1], index[1:, 1:]
     ground = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([b, d, c], -1).reshape(-1, 3)])
     report.ground = len(ground)
-    width = max(east[-1], 1e-6)
-    depth = max(north[-1], 1e-6)
-    uv = np.stack([np.broadcast_to(east[None, :], h.shape).ravel() / width,
-                   1 - np.broadcast_to(north[:, None], h.shape).ravel() / depth], 1).astype(np.float32)
+    width = max(east[-1] - east[0], 1e-6)
+    depth = max(north[-1] - north[0], 1e-6)
+    uv = np.stack([(np.broadcast_to(east[None, :], h.shape).ravel() - east[0]) / width,
+                   1 - (np.broadcast_to(north[:, None], h.shape).ravel() - north[0]) / depth], 1).astype(np.float32)
     positions, uvs = [grid], [uv]
     parts = [Part(f"ground:{world.id}", ground, colour=(0.46, 0.52, 0.32), texture=ground_colours(h, spacing * step))]
     offset = len(grid)
@@ -290,16 +303,27 @@ def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = No
         offset += len(pos)
         return len(faces)
 
-    sea_pos, sea_faces = _sea(heights, spacing, per=8 * step)
+    sea_pos, sea_faces = _sea(h if area is not None else heights, spacing, per=8 * step)
+    if area is not None and len(sea_pos):
+        sea_pos = sea_pos + np.array([c0 * spacing, 0.0, -r0 * spacing], np.float32)
     report.water = add("water", sea_pos, sea_faces, (0.22, 0.40, 0.55))
     segments = road_segments(game, world, wrp.size, report) if roads else np.zeros((0, 5))
+    if area is not None and len(segments):
+        inside = ((segments[:, [0, 2]] >= area[0]) & (segments[:, [0, 2]] <= area[2])
+                  & (segments[:, [1, 3]] >= area[1]) & (segments[:, [1, 3]] <= area[3])).all(axis=1)
+        segments = segments[inside]
     if len(segments):
         add("road", *road_ribbons(segments, heights, spacing), (0.30, 0.30, 0.30))
     keep, boxes = np.zeros(0, bool), {}
     if structures:
         log(f"{world.id}: sizing {len(wrp.models):,} models for {len(wrp.objects):,} placed objects")
         keep, boxes = model_boxes(game, wrp, trees, report)
-        add("structure", *structure_boxes(wrp, keep, boxes), (0.75, 0.74, 0.70))
+        if area is not None:
+            p = wrp.objects["m"].reshape(-1, 4, 3)[:, 3]
+            keep &= (p[:, 0] >= area[0]) & (p[:, 0] <= area[2]) & (p[:, 2] >= area[1]) & (p[:, 2] <= area[3])
+            report.structures = int(keep.sum())
+        if not meshes:
+            add("structure", *structure_boxes(wrp, keep, boxes), (0.75, 0.74, 0.70))
     out_dir.mkdir(parents=True, exist_ok=True)
     files: list[Path] = []
     if terrain:
@@ -320,8 +344,26 @@ def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = No
         report.terrain = done
         files += done["files"]
     glb = out_dir / f"{world.id}.glb"
-    write_glb(glb, np.concatenate(positions), parts=parts, uvs=np.concatenate(uvs),
-              extras={"game": "arma3", "world": world.id, "frame": "x east, y up, z south (metres)"})
+    extras = {"game": "arma3", "world": world.id, "frame": "x east, y up, z south (metres)"}
+    if meshes and structures:
+        from .levelobjects import LEVEL_TRIS, ObjectModels, placements, write_level_glb
+        from .looks import Looks
+
+        looks = Looks(game.fs)
+        objm = ObjectModels(game.fs, wrp.models, looks, boxes)
+        placed = placements(wrp, keep, boxes)
+        log(f"{world.id}: planning {len(placed):,} placed objects")
+        kept = objm.plan(placed, level_tris or LEVEL_TRIS)
+        extras.update(source=f"heat3d-arma3-maps {__version__}", objects="meshes")
+        counts = write_level_glb(glb, np.concatenate(positions), np.concatenate(uvs), parts, kept, objm, looks,
+                                 extras, log=log)
+        report.objects_drawn = counts
+        report.notes += [f"{v:,} {k}" for k, v in sorted(objm.report.items())]
+        if looks.failed:
+            report.notes.append(f"{len(looks.failed):,} textures not read (their colour drawn): "
+                                + ", ".join(sorted(looks.failed)[:5]))
+    else:
+        write_glb(glb, np.concatenate(positions), parts=parts, uvs=np.concatenate(uvs), extras=extras)
     info = out_dir / f"{world.id}.json"
     info.write_text(json.dumps({
         "format": "3dheat-level-info", "version": 1, "game": "arma3", "level": world.id, "name": world.name or world.id,
