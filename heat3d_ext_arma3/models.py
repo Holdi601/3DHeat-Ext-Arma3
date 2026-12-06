@@ -4,11 +4,14 @@ Arma 3's vehicles as a local model pack for the 3DHeat viewer (`model-pack.json`
 
 Per vehicle class (`CfgVehicles`, public, a tank, car, helicopter, plane, boat or static weapon):
 
-* the shape is the class's `model`; its first three visual levels of detail of different detail (finest,
-  middle, coarsest) become `lod0`, `lod1` and `lod2`;
-* what the class shows by default is what is drawn: parts its `hide` animations hide at their sources' starting
-  values (`AnimationSources` `initPhase`, else 0) are left out, as are muzzle flashes, proxies (crew, flags, lights)
-  and hidden selections the class gives no texture;
+* the shape is the class's `model`; its visual levels whole (never simplified) become `lod0` (the finest), `lod1`
+  (the game's next) and `lod2` (the first level after that with at least `FAR_MIN` triangles); a part over
+  `VERT_CAP` vertices is split into pieces (`hull`, `hull.2`, ...) for the viewer's 16-bit parts;
+* what the class shows at rest is what is drawn: parts its `hide` animations hide at their sources' starting
+  values (`AnimationSources` `initPhase`, else 0) are left out, as are muzzle flashes, rotor blur and hidden
+  selections the class gives no texture; the proxies that are part of the vehicle (rotor hubs, seats, door guns,
+  glass, pods) are drawn from their own models where the vehicle places them, loadout stores, flags, light cones,
+  damaged copies and crew stand-ins are not (`proxy_skip`);
 * parts by the skeleton bone each vertex follows: `turret`/`gun` from the turret's `body` and `gun` animations
   (yaw and pitch joints about their axes from model.cfg as the binariser stored them; further turrets with
   weapons of their own `turret.N`/`gun.N`, a turret on a turret moves with it), `rotor.N` (a helicopter's rotors,
@@ -43,7 +46,24 @@ import numpy as np
 from .odol import HIDE, ROTATION, ROTATION_X, ROTATION_Y, ROTATION_Z, Model, OdolError, read_model
 
 GAME = "arma3"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
+
+#: A part over this many vertices is split (`hull`, `hull.2`, ...): the viewer packs a part's vertices in 16 bits.
+VERT_CAP = 65000
+#: `lod2` is the game's first level after `lod1` with at least this many triangles.
+FAR_MIN = 600
+
+#: Proxies a model places that are not the vehicle's own shape at rest, by their path, with why they are left out.
+PROXY_SKIP = [
+    (re.compile(r"(^|\\)a3\\data_f[^\\]*\\proxies\\"), "crew, flag or effect placeholder"),
+    (re.compile(r"volumelight"), "light cone"),
+    (re.compile(r"flag"), "flag"),
+    (re.compile(r"muzzle|zasleh"), "muzzle flash"),
+    (re.compile(r"damage"), "damaged copy"),
+    (re.compile(r"blur"), "rotor blur"),
+    (re.compile(r"\\ammo\\|dynamicloadout|pylon|dummyweapon"), "loadout store"),
+]
+BLUR = re.compile(r"blur")
 
 VEHICLE_SIMS = {"tankx", "carx", "helicopterrtd", "helicopterx", "airplanex", "shipx", "submarinex", "motorcycle"}
 STATIC_KINDS = {"static", "static-mg", "static-at", "static-aa", "mortar", "artillery"}
@@ -303,13 +323,81 @@ def _dir(d) -> np.ndarray:
     return np.array([-d[2], d[1], -d[0]])
 
 
-def _choose_lods(model: Model) -> list[int]:
-    vis = [i for i in model.visual() if model.resolutions[i] < 900]
-    if not vis:
+def _visual(model: Model) -> list[int]:
+    return [i for i in model.visual() if model.resolutions[i] < 900]
+
+
+def pick_chain(tris: list[int], far_min: int = FAR_MIN) -> list[int]:
+    """Which of a model's visual levels (by their triangle counts, finest first) become `lod0`, `lod1`, `lod2`: the
+    finest whole, the game's next level with fewer triangles, then the first level after that one with at least
+    `far_min` triangles (`lod1` again when the game has none: a coarser one would be a stick figure)."""
+    if not tris:
         raise OdolError("no visual level of detail")
-    if len(vis) >= 3:
-        return [vis[0], vis[min(2, len(vis) - 2)], vis[-1]]
-    return vis + [vis[-1]] * (3 - len(vis))
+    rest = [i for i in range(1, len(tris)) if tris[i] < tris[0]]
+    if not rest:
+        return [0, 0, 0]
+    i1 = rest[0]
+    later = [i for i in rest if i > i1 and tris[i] < tris[i1]]
+    far = [i for i in later if tris[i] >= far_min]
+    if far:
+        return [0, i1, far[0]]
+    if tris[i1] >= far_min or not later:
+        return [0, i1, i1]
+    return [0, i1, later[0]]
+
+
+def _coaxial_axis(pos: np.ndarray, d: np.ndarray, turn: float, placed: list[tuple]) -> np.ndarray:
+    """A rotor's spin axis, turned round when it shares its shaft with an earlier rotor that turns the other way (a
+    coaxial pair: the viewer spins both about their axes, so the second one's points the other way)."""
+    n = float(np.linalg.norm(d))
+    d = d / n if n > 1e-9 else d
+    for p0, d0, t0 in placed:
+        dot = float(d @ d0)
+        if abs(dot) < 0.99:
+            continue
+        rel = pos - p0
+        off = rel - (rel @ d0) * d0
+        if float(np.linalg.norm(off)) > 0.5:
+            continue
+        aligned = d if dot > 0 else -d
+        return -aligned if turn != t0 else aligned
+    return d
+
+
+def proxy_skip(path: str) -> str:
+    """Why a proxy is left out of the drawn model ("" when it is part of the vehicle: a rotor, seat, gun, glass)."""
+    p = path.strip().replace("/", "\\").lstrip("\\").lower()
+    for pat, why in PROXY_SKIP:
+        if pat.search(p):
+            return why
+    return ""
+
+
+def split_part(v: np.ndarray, t: np.ndarray, c: np.ndarray, cap: int = VERT_CAP) -> list[tuple]:
+    """A part as pieces of at most `cap` vertices each, its triangles in their order (whole, never simplified)."""
+    if len(v) <= cap:
+        return [(v, t, c)]
+    mark = np.full(len(v), -1, np.int64)
+    starts, chunk, count = [0], 0, 0
+    for k, tri in enumerate(t.tolist()):
+        new = len({x for x in tri if mark[x] != chunk})
+        if count + new > cap:
+            chunk += 1
+            starts.append(k)
+            count = 0
+            new = len(set(tri))
+        for x in tri:
+            mark[x] = chunk
+        count += new
+    starts.append(len(t))
+    out = []
+    for a, b in zip(starts[:-1], starts[1:]):
+        tt = t[a:b]
+        used = np.unique(tt.reshape(-1))
+        remap = np.full(len(v), -1, np.int64)
+        remap[used] = np.arange(len(used))
+        out.append((v[used], remap[tt], c[used]))
+    return out
 
 
 def _pick_anim(model: Model, row, counts: dict[int, int], name: str, source: str, types: tuple) -> int:
@@ -394,7 +482,8 @@ def bone_parts(model: Model, lod: int, unit: Unit, ts: list[Turret], vb: np.ndar
                 continue
             pos, d = row[i][1]
             d = {ROTATION_X: (1, 0, 0), ROTATION_Y: (0, 1, 0), ROTATION_Z: (0, 0, 1)}.get(a.type, d)
-            spin.setdefault(b, (pos, d))
+            spin.setdefault(b, (pos, d, 1.0 if a.params[1] >= a.params[0] else -1.0))
+        placed: list[tuple] = []  # (pivot, axis, turn) of the rotors so far
         for b in sorted(spin):
             k, nested = model.skeleton[b][1], False
             while k:
@@ -408,7 +497,10 @@ def bone_parts(model: Model, lod: int, unit: Unit, ts: list[Turret], vb: np.ndar
             rotors += 1
             pname = f"rotor.{rotors}"
             explicit[b] = pname
-            joints[pname] = {"spin": "rotor", "pivot": spin[b][0], "axis": spin[b][1]}
+            pos, d, turn = spin[b]
+            d = _coaxial_axis(np.asarray(pos, np.float64), np.asarray(d, np.float64), turn, placed)
+            placed.append((np.asarray(pos, np.float64), d, turn))
+            joints[pname] = {"spin": "rotor", "pivot": pos, "axis": tuple(float(x) for x in d)}
     gear_src = set()
     for i, a in enumerate(model.anims):
         if i < len(row) and row[i][0] >= 0 and a.source.lower() in ("gear", "gear_1", "geardoors"):
@@ -451,113 +543,265 @@ def _weld(v: np.ndarray, tri: np.ndarray, col: np.ndarray):
     return v[used[first]], t, col[used[first]]
 
 
-def build(model: Model, unit: Unit, colours: Colours, hide_tex: dict[str, str]) -> Built:
-    """One class's look of a model: its parts per level, joints and damage model, in the figure frame."""
+@dataclass
+class _Geo:
+    """One level's drawn faces in the model's binarised frame: vertices, triangles, per-vertex colours and bones, and
+    the triangles' running-gear flag (a track or wheel selection)."""
+    v: np.ndarray
+    t: np.ndarray
+    c: np.ndarray
+    bone: np.ndarray
+    gear: np.ndarray
+    left_out: dict = field(default_factory=dict)
+
+
+def _rotor_blur_selections(cls) -> set[str]:
+    """The selections a helicopter shows only while its rotors turn (the blur discs): hidden at rest."""
+    out = set()
+    sim = str(cls.get("simulation", "") or "").lower() if cls is not None else ""
+    for key, default in (("selectionHRotorMove", "velka vrtule blur"), ("selectionVRotorMove", "mala vrtule blur")):
+        v = cls.get(key) if cls is not None else None
+        if isinstance(v, str) and v.strip():
+            out.add(v.strip().lower())
+        elif sim.startswith("helicopter"):
+            out.add(default)
+    return out
+
+
+def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur_sel: set, load, rank: int,
+              depth: int = 0, air: bool = False) -> _Geo:
+    """What level `li` draws at rest: its faces less those its hide animations hide at the sources' starting values,
+    muzzle flashes, rotor blur, proxy markers and hidden selections the class gives no texture; plus the proxies that
+    are part of the vehicle (rotors, seats, guns, glass - `proxy_skip`), each from its own model's level of the same
+    rank, placed by its transform and following the bone it hangs on."""
+    L = model.lod(li)
+    left: dict[str, int] = {}
+    hidden = hidden_bones(model, li, values)
+    vb = L.bones
+    hide_v = np.isin(vb, list(hidden)) if hidden else np.zeros(len(vb), bool)
+    fsec = L.face_section()
+    sec_tex = [L.textures[s.texture] if 0 <= s.texture < len(L.textures) else "" for s in L.sections]
+    # untextured sections without a material: the proxies' marker triangles (crew, flags, lights, flashes)
+    drop_sec = np.array([s.texture < 0 and s.material < 0 for s in L.sections], bool)
+    gear_sec = np.zeros(len(L.sections), bool)
+    # sections whose proxies are not shown at rest: rotor blur (shown while the rotors turn), muzzle flashes
+    rest_hidden = np.zeros(len(L.sections), bool)
+    for sname, sel in L.selections.items():
+        if not len(sel.sections):
+            continue
+        ok = sel.sections[sel.sections < len(L.sections)]
+        if FLASH.match(sname) or sname.startswith("proxy:") or sname in blur_sel:
+            drop_sec[ok] = True
+        if FLASH.match(sname) or sname in blur_sel:
+            rest_hidden[ok] = True
+        if TRACK_SELECTION.match(sname) and not sname.endswith("_hit"):
+            gear_sec[ok] = True
+        if sname in hide_tex:
+            tex = hide_tex[sname]
+            if tex == "":
+                drop_sec[ok] = True
+            else:
+                for s in ok:
+                    sec_tex[s] = tex
+    if air:  # a rotor's or propeller's blur disc drawn in the model itself (shown only while it turns)
+        for s, tex in enumerate(sec_tex):
+            if BLUR.search(tex.lower()):
+                drop_sec[s] = True
+    tri_list, tri_face = [], []
+    for k, f in enumerate(L.faces):
+        tri_list.append(f[:3])
+        tri_face.append(k)
+        if len(f) == 4:
+            tri_list.append((f[0], f[2], f[3]))
+            tri_face.append(k)
+    tri = np.array(tri_list, np.int64).reshape(-1, 3)
+    tface = np.array(tri_face, np.int64)
+    keep = ~hide_v[tri].any(axis=1) if len(tri) else np.zeros(0, bool)
+    if len(tri):
+        left["hidden by default"] = int((~keep).sum())
+    # a proxy's marker triangle can sit inside a textured section: dropped by its own faces too, and a marker left
+    # at the model's origin with no selection (the Orca's tail rotor): (0, 0, 0), (0, 2, 0) and a unit step
+    for sname, sel in L.selections.items():
+        if sname.startswith("proxy:") and len(sel.faces) and len(tface):
+            keep &= ~np.isin(tface, sel.faces[sel.faces < len(L.faces)])
+    if len(tri):
+        g = np.sort(np.abs(L.vertices + model.centre)[tri].sum(axis=2), axis=1)
+        keep &= ~(np.abs(g - [0.0, 1.0, 2.0]).max(axis=1) < 1e-3)
+    sec_of_tri = fsec[tface] if len(tface) else np.zeros(0, np.int64)
+    # colour per section
+    sec_col = []
+    for s, tex in enumerate(sec_tex):
+        c = colours(tex)
+        if c is None:
+            m = L.sections[s].material
+            c = tuple(L.materials[m].diffuse) if 0 <= m < len(L.materials) else (0.5, 0.5, 0.5, 1.0)
+            if c[:3] == (1.0, 1.0, 1.0):
+                c = (0.45, 0.45, 0.42, 1.0)
+        if c[3] < 0.05 and tex.startswith("#"):  # a procedural texture of no opacity: nothing is drawn
+            drop_sec[s] = True
+        sec_col.append(c)
+    if len(tri):
+        on_drop = (sec_of_tri >= 0) & drop_sec[np.maximum(sec_of_tri, 0)] & keep
+        left["markers, flashes, blur, untextured"] = int(on_drop.sum())
+        keep &= ~on_drop
+    vcol = np.full((len(L.vertices), 4), 128, np.uint8)
+    if len(sec_col) and len(tri):
+        cols = (np.clip(np.array(sec_col), 0, 1) * 255).round().astype(np.uint8)
+        tc = cols[np.maximum(sec_of_tri, 0)]
+        tc[sec_of_tri < 0] = 128
+        vcol[tri[keep].reshape(-1)] = np.repeat(tc[keep], 3, axis=0)
+    tgear = ((sec_of_tri >= 0) & gear_sec[np.maximum(sec_of_tri, 0)]) if len(tri) else np.zeros(0, bool)
+    vs, ts_, cs, bs, gs = [L.vertices.astype(np.float64)], [tri[keep]], [vcol], [vb.astype(np.int64)], [tgear[keep]]
+    base = len(L.vertices)
+    # the proxies that are part of the vehicle
+    for name, tr, _sel, bone, psec in L.proxies:
+        why = proxy_skip(name)
+        if not why and 0 <= bone and bone in hidden:
+            why = "hidden by default"
+        if not why and 0 <= psec < len(rest_hidden) and rest_hidden[psec]:
+            why = "not shown at rest"  # its marker is in a selection the game hides at rest (rotor blur)
+        pm = None
+        if not why and depth < 3 and load is not None:
+            pm = load(name)
+            if pm is None:
+                why = "crew or placeholder (no model)"
+        elif not why:
+            why = "not read"
+        if pm is not None:
+            pvis = _visual(pm)
+            if not pvis:
+                why = "no visual level"
+            else:
+                pli = pvis[min(rank, len(pvis) - 1)]
+                P = pm.lod(pli)
+                texs = [P.textures[s.texture].lower() for s in P.sections if 0 <= s.texture < len(P.textures)]
+                if texs and all(BLUR.search(x) for x in texs):
+                    why = "rotor blur"
+        if why:
+            left[f"proxy: {why}"] = left.get(f"proxy: {why}", 0) + 1
+            continue
+        sub = _geometry(pm, pli, values, colours, {}, set(), load, rank, depth + 1, air)
+        if not len(sub.t):
+            continue
+        a = np.asarray(tr, np.float64)
+        rot, at = a[:9].reshape(3, 3), a[9:]
+        # the transform: the proxy's own frame (its binarised one + its centre) by the aside / up / direction triplets
+        w = (sub.v + pm.centre) @ rot + at
+        t_ = sub.t[:, ::-1] if np.linalg.det(rot) < 0 else sub.t
+        vs.append(w)
+        ts_.append(t_ + base)
+        cs.append(sub.c)
+        bs.append(np.full(len(w), bone if bone >= 0 else -1, np.int64))
+        gs.append(np.zeros(len(t_), bool))
+        base += len(w)
+        left["proxies drawn"] = left.get("proxies drawn", 0) + 1
+    return _Geo(np.concatenate(vs), np.concatenate(ts_).astype(np.int64), np.concatenate(cs), np.concatenate(bs),
+                np.concatenate(gs), {k: v for k, v in left.items() if v})
+
+
+def _level_parts(model: Model, li: int, unit: Unit, ts: list[Turret], geo: _Geo) -> tuple[dict, dict, list]:
+    """A level's faces as the viewer's parts (welded, in the figure frame), with its joints."""
+    vb = np.where(geo.bone < len(model.skeleton), geo.bone, -1)
+    parts_of_bone, joints, notes = bone_parts(model, li, unit, ts, model.lod(li).bones)
+    bpart = np.array([parts_of_bone.get(int(b), "hull") for b in range(len(model.skeleton))] + ["hull"])
+    vpart = bpart[np.where(vb >= 0, vb, len(model.skeleton))]
+    tri = geo.t
+    tpart = vpart[tri[:, 0]] if len(tri) else np.zeros(0, str)
+    if len(tri):
+        tpart = np.where(geo.gear & (tpart == "hull"), "gear", tpart)
+    fig = to_figure(geo.v.astype(np.float32), model.centre)
+    parts = {}
+    for p in sorted(set(tpart.tolist())):
+        v, t, c = _weld(fig, tri[tpart == p], geo.c)
+        if len(t):
+            parts[p] = (v, t, c)
+    return parts, joints, notes
+
+
+def _tri_count(parts: dict) -> int:
+    return sum(len(t) for _v, t, _c in parts.values())
+
+
+def _fit(parts: dict, coarser: list[dict], air: bool) -> tuple[dict, list[str]]:
+    """Every part under the viewer's vertex cap: a static part (hull, aerial, a ground vehicle's running gear) split
+    into pieces `hull`, `hull.2`, ...; a moving part over it (turret, gun, rotor, landing gear: a piece of it would
+    be another turret) taken from the game's next level that fits."""
+    out: dict = {}
+    notes: list[str] = []
+    for p in sorted(parts, key=_rank):
+        v, t, c = parts[p]
+        if len(v) <= VERT_CAP:
+            out[p] = (v, t, c)
+            continue
+        base = p.split(".")[0]
+        if base in ("hull", "aerial") or (base == "gear" and not air):
+            pieces = split_part(v, t, c)
+            n = 1
+            for k, piece in enumerate(pieces):
+                if k == 0:
+                    out[p] = piece
+                    continue
+                n += 1
+                while f"{base}.{n}" in parts or f"{base}.{n}" in out:
+                    n += 1
+                out[f"{base}.{n}"] = piece
+            notes.append(f"{p}: {len(v):,} vertices in {len(pieces)} pieces")
+            continue
+        alt = next((lv[p] for lv in coarser if p in lv and len(lv[p][0]) <= VERT_CAP), None)
+        if alt is not None:
+            out[p] = alt
+            notes.append(f"{p}: {len(v):,} vertices, from the next level that fits")
+        else:
+            notes.append(f"{p}: {len(v):,} vertices, left out")
+    return out, notes
+
+
+def build(model: Model, unit: Unit, colours: Colours, hide_tex: dict[str, str], load=None) -> Built:
+    """One class's look of a model: its parts per level, joints and damage model, in the figure frame. `load` reads a
+    proxy's model by its path (None: proxies are left out)."""
     ts = turrets(unit.cfg)
     values = source_values(unit.cfg)
-    chosen = _choose_lods(model)
+    vis = _visual(model)
+    if not vis:
+        raise OdolError("no visual level of detail")
+    air = unit.domain in ("air", "heli") or TYPE_WORDS.get(unit.kind, ("", ""))[0] in ("air", "heli")
+    blur_sel = _rotor_blur_selections(unit.cfg)
+    built: list[tuple] = []  # per visual level: (parts, joints, notes, left out)
+
+    def level(r: int):
+        while len(built) <= r:
+            k = len(built)
+            geo = _geometry(model, vis[k], values, colours, hide_tex, blur_sel, load, k, air=air)
+            parts, j, n = _level_parts(model, vis[k], unit, ts, geo)
+            built.append((parts, j, n, geo.left_out))
+        return built[r]
+
+    # the chain: the finest level whole, the next, then the first with FAR_MIN triangles (levels are built as needed)
+    tris: list[int] = []
+    for r in range(len(vis)):
+        tris.append(_tri_count(level(r)[0]))
+        rest = [i for i in range(1, len(tris)) if tris[i] < tris[0]]
+        if rest and any(i > rest[0] and tris[i] < tris[rest[0]] for i in rest):
+            break  # lod1 and the level after it are known
+    chosen = pick_chain(tris)
+    joints, notes = built[0][1], list(built[0][2])
     lods = []
-    joints: dict[str, dict] = {}
-    notes: list[str] = []
-    for slot, li in enumerate(chosen):
-        L = model.lod(li)
-        parts_of_bone, j, n = bone_parts(model, li, unit, ts, L.bones)
-        if slot == 0:
-            joints, notes = j, n
-        hidden = hidden_bones(model, li, values)
-        vb = L.bones
-        hide_v = np.isin(vb, list(hidden)) if hidden else np.zeros(len(vb), bool)
-        # faces: drop hidden ones, muzzle flashes and hidden selections without a texture
-        fsec = L.face_section()
-        sec_tex = [L.textures[s.texture] if 0 <= s.texture < len(L.textures) else "" for s in L.sections]
-        # untextured sections without a material: the proxies' marker triangles (crew, flags, lights, flashes)
-        drop_sec = np.array([s.texture < 0 and s.material < 0 for s in L.sections], bool)
-        gear_sec = np.zeros(len(L.sections), bool)
-        for sname, sel in L.selections.items():
-            if not len(sel.sections):
-                continue
-            ok = sel.sections[sel.sections < len(L.sections)]
-            if FLASH.match(sname) or sname.startswith("proxy:"):
-                drop_sec[ok] = True
-            if TRACK_SELECTION.match(sname) and not sname.endswith("_hit"):
-                gear_sec[ok] = True
-            if sname in hide_tex:
-                tex = hide_tex[sname]
-                if tex == "":
-                    drop_sec[ok] = True
-                else:
-                    for s in ok:
-                        sec_tex[s] = tex
-        tri_list, tri_face = [], []
-        for k, f in enumerate(L.faces):
-            tri_list.append(f[:3])
-            tri_face.append(k)
-            if len(f) == 4:
-                tri_list.append((f[0], f[2], f[3]))
-                tri_face.append(k)
-        tri = np.array(tri_list, np.int64).reshape(-1, 3)
-        tface = np.array(tri_face, np.int64)
-        keep = ~hide_v[tri].any(axis=1)
-        # a proxy's marker triangle can sit inside a textured section: dropped by its own faces too, and a marker left
-        # at the model's origin with no selection (the Orca's tail rotor): (0, 0, 0), (0, 2, 0) and a unit step
-        for sname, sel in L.selections.items():
-            if sname.startswith("proxy:") and len(sel.faces) and len(tface):
-                keep &= ~np.isin(tface, sel.faces[sel.faces < len(L.faces)])
-        if len(tri):
-            g = np.sort(np.abs(L.vertices + model.centre)[tri].sum(axis=2), axis=1)
-            keep &= ~(np.abs(g - [0.0, 1.0, 2.0]).max(axis=1) < 1e-3)
-        sec_of_tri = fsec[tface] if len(tface) else np.zeros(0, np.int64)
-        keep &= ~((sec_of_tri >= 0) & drop_sec[np.maximum(sec_of_tri, 0)])
-        # colour per section
-        sec_col = []
-        for s, tex in enumerate(sec_tex):
-            c = colours(tex)
-            if c is None:
-                m = L.sections[s].material
-                c = tuple(L.materials[m].diffuse) if 0 <= m < len(L.materials) else (0.5, 0.5, 0.5, 1.0)
-                if c[:3] == (1.0, 1.0, 1.0):
-                    c = (0.45, 0.45, 0.42, 1.0)
-            if c[3] < 0.05:
-                drop_sec[s] = True
-            sec_col.append(c)
-        keep &= ~((sec_of_tri >= 0) & drop_sec[np.maximum(sec_of_tri, 0)])
-        vcol = np.full((len(L.vertices), 4), 128, np.uint8)
-        if len(sec_col):
-            cols = (np.clip(np.array(sec_col), 0, 1) * 255).round().astype(np.uint8)
-            tc = cols[np.maximum(sec_of_tri, 0)]
-            tc[sec_of_tri < 0] = 128
-            vcol[tri[keep].reshape(-1)] = np.repeat(tc[keep], 3, axis=0)
-        # part per triangle: the part of its first vertex's bone
-        bpart = np.array([parts_of_bone.get(int(b), "hull") if b >= 0 else "hull" for b in range(len(model.skeleton))] + ["hull"])
-        vpart = bpart[np.where(vb >= 0, vb, len(model.skeleton))]
-        tpart = vpart[tri[:, 0]] if len(tri) else np.zeros(0, str)
-        if len(tri):
-            on_gear_sec = (sec_of_tri >= 0) & gear_sec[np.maximum(sec_of_tri, 0)] & (tpart == "hull")
-            tpart = np.where(on_gear_sec, "gear", tpart)
-        fig = to_figure(L.vertices, model.centre)
-        parts = {}
-        for p in sorted(set(tpart[keep].tolist())):
-            sel = keep & (tpart == p)
-            v, t, c = _weld(fig, tri[sel], vcol)
-            if len(t):
-                parts[p] = (v, t, c)
+    for slot, r in enumerate(chosen):
+        coarser = [b[0] for b in built[r + 1:]]
+        parts, fit_notes = _fit(built[r][0], coarser, air)
+        notes += [f"lod{slot}: {x}" for x in fit_notes]
         lods.append(parts)
+    left = {k: v for k, v in built[0][3].items() if k.startswith("proxy:") and "drawn" not in k}
+    if left:
+        notes.append("left out of lod0: " + ", ".join(f"{v} {k.removeprefix('proxy: ')}" for k, v in sorted(left.items())))
+    chosen = [vis[r] for r in chosen]
     # winding: outward in the figure frame (positive volume), the binarised frame is the other hand
     vol = 0.0
     for v, t, _c in lods[0].values():
         a, b, c = v[t[:, 0]].astype(np.float64), v[t[:, 1]].astype(np.float64), v[t[:, 2]].astype(np.float64)
         vol += float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum())
     if vol < 0:
-        for parts in lods:
-            for p, (v, t, c) in list(parts.items()):
-                parts[p] = (v, t[:, ::-1].copy(), c)
-    # too many vertices for a 16-bit figure part: take the next coarser level as the finest
-    while any(len(v) > 65535 for v, _t, _c in lods[0].values()) and len(lods) > 1:
-        notes.append(f"finest level over 65,535 vertices a part; level {chosen[1]} drawn instead")
-        lods.pop(0)
-        chosen.pop(0)
-        lods.append(lods[-1])
-        chosen.append(chosen[-1])
+        lods = [{p: (v, t[:, ::-1].copy(), c) for p, (v, t, c) in parts.items()} for parts in lods]
     # joints into the figure frame
     out_joints: dict[str, dict] = {}
     c0 = model.centre
@@ -831,6 +1075,18 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
             pass
     colours = Colours(game.fs)
     models: dict[str, tuple[Model, str] | Exception] = {}
+    proxies: dict[str, Model | None] = {}
+
+    def load_proxy(path: str) -> Model | None:
+        """A proxy's model by its path (None: no such model in the install, as the crew's placeholders)."""
+        sp = shape_path(path)
+        if sp not in proxies:
+            try:
+                proxies[sp] = read_model(game.fs.read(sp)) if game.fs.index.get(sp) is not None else None
+            except Exception:  # noqa: BLE001 - a proxy that does not read is left out, the vehicle is still drawn
+                proxies[sp] = None
+        return proxies[sp]
+
     files: dict[str, str] = {}  # look key -> file
     for e in index["units"].values():
         if e.get("key") and e.get("file"):
@@ -871,7 +1127,7 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
                 meta = next(e for e in index["units"].values() if e.get("file") == fname)
                 meta = {k: v for k, v in meta.items() if k not in ("aliases", "name", "names", "displayName", "side")}
             else:
-                b = build(model, u, colours, hidden_textures(u.cfg))
+                b = build(model, u, colours, hidden_textures(u.cfg), load=load_proxy)
                 fname = f"{file_stem(u)}.glb"
                 lo, hi = b.box
                 domain, words = TYPE_WORDS.get(u.kind, (u.domain or "ground", u.kind))

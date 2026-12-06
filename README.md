@@ -115,12 +115,20 @@ vehicle class of the install - each:
 
 - in its own shape at true size, metres, about the point the game places it
   (its land contact for ground vehicles), x forward, y up, z right;
-- in three levels of detail, taken from the model's own visual levels;
-- as the class shows it by default: parts its hide animations hide at their
-  starting values, muzzle flashes and crew stand-ins are left out;
+- in three levels of detail, each one of the model's own visual levels whole
+  (never simplified): `lod0` the finest, `lod1` the game's next, `lod2` the
+  first level after that with at least 600 triangles;
+- as the class shows it at rest: parts its hide animations hide at their
+  starting values, muzzle flashes, rotor blur discs and crew stand-ins are left
+  out; the proxies that are part of the vehicle (rotor hubs, ejection seats,
+  door guns, glass, cargo pods) are drawn where the model places them, while
+  loadout stores (pylons, missiles, bombs), flags, light cones and damaged
+  copies are not (the file's `notes` count what was left out);
+- every part under 65,000 vertices, as the viewer needs: a larger body is
+  split into pieces (`hull`, `hull.2`, ...);
 - with its moving parts: the turret and gun (yaw and pitch joints about the
   axes model.cfg gives them), further armed turrets numbered, rotors spinning
-  about their axes, wheels, tracks and landing gear (an aircraft's folding
+  about their axes (the two rotors of a coaxial pair the opposite ways), wheels, tracks and landing gear (an aircraft's folding
   away in flight), antennas;
 - in plain colours: each surface its texture's average colour, the class's
   own textures for its camouflage;

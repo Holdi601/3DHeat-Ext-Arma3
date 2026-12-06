@@ -51,9 +51,12 @@ def _material(name: str, stage_tex: str) -> bytes:
     return out
 
 
-def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), sub=(), props=()) -> bytes:
-    """`sections`: (first face, end face, texture, material); `selections`: (name, faces, sections, vertices)."""
-    out = struct.pack("<I", 0)  # proxies
+def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), sub=(), props=(), proxies=()) -> bytes:
+    """`sections`: (first face, end face, texture, material); `selections`: (name, faces, sections, vertices);
+    `proxies`: (model, aside + up + direction + position (12 numbers), selection, bone, marker section)."""
+    out = struct.pack("<I", len(proxies))
+    for name, tr, sel, bone, sec in proxies:
+        out += _z(name) + struct.pack("<12f", *tr) + struct.pack("<4i", 0, sel, bone, sec)
     out += struct.pack("<I", len(sub)) + b"".join(struct.pack("<I", s) for s in sub)
     out += struct.pack("<I", 0)  # bone links
     out += struct.pack("<I", len(verts)) + struct.pack("<f2I", 1.0, 0, 0) + struct.pack("<10f", *([0.0] * 10))
@@ -94,7 +97,8 @@ def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), s
     return out
 
 
-def build_model() -> bytes:
+def build_model(proxies=()) -> bytes:
+    """The model; `proxies` are placed in its visual level (see `_lod`)."""
     skeleton = [("otocvez", ""), ("otochlaven", "otocvez"), ("koll1", ""), ("bags", "")]
     # visual level: hull, turret, gun (pointing to -z: forward), wheel, bags; a proxy's marker triangle
     parts = [((-1.5, -1.0, -3.0), (1.5, 0.5, 3.0), -1), ((-1.0, 0.5, -1.0), (1.0, 1.3, 1.0), 0),
@@ -115,7 +119,8 @@ def build_model() -> bytes:
     visual = _lod(verts, faces, bones, [(0, nf - 1, 0, 0), (nf - 1, nf, -1, -1, [0.5] * 11)],
                   [("proxy:\\a3\\data_f\\proxies\\crew\\driver.001", [], [1], [])],
                   textures=["a3\\armor_f\\data\\body_co.paa"],
-                  materials=[_material("a3\\armor_f\\data\\body.rvmat", "a3\\armor_f\\data\\body_nohq.paa")], sub=[0, 1, 2, 3])
+                  materials=[_material("a3\\armor_f\\data\\body.rvmat", "a3\\armor_f\\data\\body_nohq.paa")], sub=[0, 1, 2, 3],
+                  proxies=proxies)
     # fire geometry: the hull's hit component (an inner box) and an outer 40 mm plate
     hv, hf = _box((-0.5, -0.5, -0.5), (0.5, 0.0, 0.5))
     pv, pf = _box((-1.5, -1.0, -3.0), (1.5, 0.5, 3.0))

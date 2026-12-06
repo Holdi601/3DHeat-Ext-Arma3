@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0
+
+- Vehicle models look like the game's: `lod0` is the model's finest visual level whole, `lod1` the game's next
+  level (it was the third) and `lod2` the first level after that with at least 600 triangles (it was the
+  coarsest, a few hundred triangles); none is ever simplified.
+- The proxies that are part of a vehicle are drawn: the Mohawk's rotor hub, ejection seats, the armed boat's
+  minigun, the Taru's pods, glass and the like, each from its own model where the vehicle places it, moving with
+  the part it hangs on. Loadout stores, flags, light cones, damaged copies and crew stand-ins stay out; each
+  model's `notes` count what was left out. Rotor blur (in the model or as a proxy) is left out as the game hides it
+  at rest.
+- A part over 65,000 vertices is split into pieces (`hull`, `hull.2`, ...) instead of the whole model falling back
+  to a coarser level; a moving part that large is taken from the next level that fits.
+- The two rotors of a coaxial pair (Kajman, Taru) turn opposite ways.
+- The pack format is 3: `models --check` calls packs written before out of date.
+
 ## 0.7.0
 
 - The window and command line from the shared 3DHeat app: content beside maps (state per catalogue, model pack and

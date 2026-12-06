@@ -195,7 +195,7 @@ class Lod:
     selections: dict[str, Selection]  # by lower-case name
     textures: list[str]
     materials: list[Material]
-    proxies: list[tuple]  # (model, 4x3 transform, selection index)
+    proxies: list[tuple]  # (model, transform: aside, up, direction, position; selection, bone, marker section)
     bones: np.ndarray  # (n,) the skeleton bone each vertex follows most, -1 none
     properties: dict[str, str]
 
@@ -398,9 +398,8 @@ def _read_lod(model: Model, i: int) -> Lod:
         pm = r.z()
         tr = r.take("12f")
         seq, sel, bone = r.take("3i")
-        if ver >= 40:
-            r.take("i")
-        proxies.append((pm, tr, sel, bone))
+        section = r.take("i") if ver >= 40 else -1  # the section its marker triangle is in
+        proxies.append((pm, tr, sel, bone, section))
     nsub = r.count(4)
     sub = np.frombuffer(r.raw(4 * nsub), "<u4").astype(np.int64) if nsub else np.zeros(0, np.int64)
     for _ in range(r.count(4)):
