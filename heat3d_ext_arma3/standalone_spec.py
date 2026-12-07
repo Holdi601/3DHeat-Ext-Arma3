@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import __version__
+from . import OUTPUT_VERSION, __version__
 from .app.spec import Check, GameSpec, Input, MapSource, Spec, Task
 
 
@@ -172,7 +172,7 @@ SPEC = Spec(
         key="arma3", label="Arma 3", find=_find, subdir="arma3", build=_build,
         maps=_maps, extract=_extract,
         existing_outputs=_existing,
-        output_version="0.1.0",
+        output_version=OUTPUT_VERSION,
         platforms=("windows-x64", "linux-x64"),
         contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items, adopt=_adopt,
     )],

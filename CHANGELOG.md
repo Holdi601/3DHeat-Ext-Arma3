@@ -10,6 +10,8 @@
 - Model pack (format 5): maps on `lod0` only, at most 512 px and about 2 MB per file; `lod1`/`lod2` reference
   none.
 - Levels (level format 4): placed models' textured materials carry the maps too, at most 256 px, 50 MB per level.
+- The app's `status` calls terrains, the catalogue and the model pack written by a version before 0.10.0 outdated
+  (its output version was still 0.1.0), so the normal extract writes them again in the new formats.
 
 ## 0.9.0
 
