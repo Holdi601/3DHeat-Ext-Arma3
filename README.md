@@ -144,6 +144,13 @@ vehicle class of the install - each:
   file (the textures covering least of the model shrink first); a texture
   that is missing or does not read leaves its colour only. The squad logo's
   place is left empty, as in the game without a squad;
+- with the material's surface maps on the finest level (`lod0`): the normal
+  map (`_nohq`, glTF `normalTexture`, +Y up as the game stores it, z
+  rebuilt) and a metal/roughness image (`metallicRoughnessTexture`: green
+  roughness and blue metal from the `_smdi` specular and gloss, red the
+  `_as` ambient shadow, also the `occlusionTexture`), each at most 512 pixels
+  and about 2 MB per file in all; only maps on the base colour's UVs, the
+  coarser levels none (the factors only);
 - with its damage model: each hit point (`HitHull`, `HitEngine`,
   `HitLTrack`, `HitTurret`, `HitGun`...) as the Fire Geometry component it
   names (or as spheres of its radius about its points), with its hit points,
@@ -175,8 +182,9 @@ leave - and at a sixteenth of a budget the smallest objects are left out
 rocks: four tiling textures blended by a mask) gives each face its main
 layer's texture, tiling at the layer's scale. Images are at most 512 pixels
 a side (256 when a level has more than 400), JPEG unless their alpha cuts out
-leaves or fences (PNG, `MASK`), together at most 150 MB. The ground keeps its
-colour map. A model that does not read is drawn as its box.
+leaves or fences (PNG, `MASK`), together at most 150 MB. Textured materials
+also carry their normal map and metal/roughness image as the vehicles do (at
+most 256 pixels, 50 MB in all). The ground keeps its colour map. A model that does not read is drawn as its box.
 
 ## What it reads
 

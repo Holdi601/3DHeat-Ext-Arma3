@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0
+
+- Surface maps: materials carry the rvmat's normal map (`_nohq`: x from alpha or red, y from green, kept +Y up as
+  the game's maps are, z rebuilt) as `normalTexture` and a metal/roughness image from `_smdi` (roughness from gloss
+  and specular, metal only where specular is strong) with the `_as` ambient shadow in red, also as
+  `occlusionTexture`; a procedural `smdi` colour gives the roughness and metallic factors. Only maps on the base
+  colour's UVs; JPEG q 90.
+- Model pack (format 5): maps on `lod0` only, at most 512 px and about 2 MB per file; `lod1`/`lod2` reference
+  none.
+- Levels (level format 4): placed models' textured materials carry the maps too, at most 256 px, 50 MB per level.
+
 ## 0.9.0
 
 - Textures: vehicle models and levels are drawn in the game's own textures. The texture reader (`paa.py`) decodes

@@ -15,6 +15,13 @@ their images, for the model pack and the levels.
 `Images` gathers a file's images: each texture once (shared by all levels of detail), JPEG (quality 85) when it is
 opaque, PNG when its alpha is used, shrunk (halved, from the texture's own smaller levels) until the file's images
 fit their budget, the textures covering least of the model first.
+
+With `map_side` the materials also carry the super shader's maps where they lie on the base colour's UVs (stage
+texgen: the first UV set, untransformed): `normalTexture` from `_nohq` (x in alpha or red, y in green, +Y up as glTF,
+z rebuilt), `metallicRoughnessTexture` from `_smdi` (roughness and metal from specular and gloss, `smdi_to_rm`) with
+the `_as` ambient shadow in red (then also `occlusionTexture`); JPEG q 90, at most `map_side` a side, the largest
+halved until they fit their own budget. A procedural `smdi` colour gives the roughness and metallic factors.
+Multimaterial layers carry no maps.
 """
 
 from __future__ import annotations
@@ -44,6 +51,9 @@ class Look:
     alpha: str  # OPAQUE, MASK, BLEND
     kind: str  # "" or paint, glass, light, track, decal
     image: bool  # a texture to decode
+    nohq: str = ""  # the material's normal map (`_nohq.paa`) on the base colour's UVs, "" none
+    smdi: str = ""  # its specular/gloss map (`_smdi.paa`, or a procedural colour), "" none
+    ao: str = ""  # its ambient shadow map (`_as.paa`), "" none
 
 
 def _paa_path(tex: str) -> str:
@@ -136,9 +146,55 @@ class Looks:
             alpha = "MASK"
         if not kind and LIGHT.search(both):
             kind = "light"
-        self.looks.append(Look(t, mname, tuple(float(x) for x in col), alpha, kind, has_image))
+        maps = self.map_stages(material) if layer < 0 and material is not None and not self.is_multi(material) else {}
+        self.looks.append(Look(t, mname, tuple(float(x) for x in col), alpha, kind, has_image, **maps))
         self._ids[k] = len(self.looks) - 1
         return len(self.looks) - 1
+
+    # ---- the material's normal, specular/gloss and ambient shadow stages ----
+    def same_uv(self, material, k: int) -> bool:
+        """Whether stage `k` reads the first UV set untransformed (as the base colour does)."""
+        gens = getattr(material, "texgens", None) or []
+        sg = getattr(material, "stage_gen", None) or []
+        if not (k < len(sg) and 0 <= sg[k] < len(gens)):
+            return True
+        src, m = gens[sg[k]]
+        return src == 1 and all(abs(m[i] - e) < 1e-4 for i, e in ((0, 1), (1, 0), (3, 0), (4, 1), (9, 0), (10, 0)))
+
+    def map_stages(self, material) -> dict:
+        """The super shader's maps of a material that lie on the base colour's UVs: `nohq` (normal), `smdi`
+        (specular in green, gloss in blue; a texture or a procedural colour) and `ao` (ambient shadow, green)."""
+        out: dict[str, str] = {}
+        for k, st in enumerate(getattr(material, "stages", None) or []):
+            s = st.strip().lower()
+            if not s or not self.same_uv(material, k):
+                continue
+            proc = s.startswith("#")
+            tag = s.rstrip(")").rsplit(",", 1)[-1] if proc else ""
+            if s.endswith("_nohq.paa") and "nohq" not in out:
+                out["nohq"] = _paa_path(s)
+            elif (s.endswith("_smdi.paa") or tag == "smdi") and "smdi" not in out:
+                out["smdi"] = s if proc else _paa_path(s)
+            elif s.endswith("_as.paa") and "ao" not in out:
+                out["ao"] = _paa_path(s)
+        for k in ("nohq", "ao", "smdi"):
+            if k in out and not out[k].startswith("#") and hasattr(self.fs, "index") and out[k] not in self.fs.index:
+                del out[k]
+        return out
+
+    def map_image(self, path: str, side: int) -> np.ndarray | None:
+        """A map texture (normal, specular/gloss, ambient shadow) as stored, RGBA at most `side` a side, or None."""
+        k = ("map", path, side)
+        if k not in self._img:
+            img = None
+            try:
+                img = read_paa(self.fs.read(path), side)
+            except Exception as exc:  # noqa: BLE001 - a map that does not read is left out, the colour stays
+                self.failed[path] = f"{type(exc).__name__}: {exc}"
+            if len(self._img) > 96:
+                self._img.pop(next(iter(self._img)))
+            self._img[k] = img
+        return self._img[k]
 
     # ---- materials whose colour is in their stages ----
     @staticmethod
@@ -234,6 +290,69 @@ class Looks:
         return self._alpha_used[lk.texture]
 
 
+def normal_rgb(img: np.ndarray) -> np.ndarray:
+    """A `_nohq` texture (RGBA as decoded) as a glTF normal map (h, w, 3) uint8. The game stores x in alpha and y in
+    green (DXT5, red empty) or x in red; y is +Y up as glTF has it (checked on the game's maps: their normals are
+    curl-free with green as stored); z is rebuilt."""
+    r = img[..., 0].astype(np.int16)
+    xa = int(r.max()) - int(r.min()) <= 4 and abs(float(r.mean()) - 128) > 32
+    x = (img[..., 3] if xa else img[..., 0]).astype(np.float32) / 127.5 - 1
+    y = img[..., 1].astype(np.float32) / 127.5 - 1
+    q = x * x + y * y
+    big = q > 1
+    if big.any():
+        k = 1 / np.sqrt(q[big])
+        x[big] *= k
+        y[big] *= k
+    z = np.sqrt(np.clip(1 - x * x - y * y, 0, 1))
+    return np.clip(np.round((np.stack([x, y, z], -1) + 1) * 127.5), 0, 255).astype(np.uint8)
+
+
+def smdi_to_rm(spec, gloss):
+    """Arma's specular (green) and gloss (blue) as glTF roughness and metalness, 0..1: a part the game draws with
+    little specular stays rough however glossy (roughness = 1 - gloss * min(1, sqrt(specular / 0.2))), only strong
+    specular reads as metal (metallic = (specular - 0.5) / 0.4, clamped)."""
+    spec = np.asarray(spec, np.float32)
+    gloss = np.asarray(gloss, np.float32)
+    rough = np.clip(1 - gloss * np.clip(np.sqrt(np.maximum(spec, 0) / 0.2), 0, 1), 0.05, 1)
+    metal = np.clip((spec - 0.5) / 0.4, 0, 1)
+    return rough, metal
+
+
+def smdi_const(path: str) -> tuple | None:
+    """A procedural `#(argb,8,8,3)color(r,g,b,a,smdi)`: (specular, gloss), or None."""
+    m = _PROC.match(path.strip().lower())
+    if not m:
+        return None
+    try:
+        parts = [float(x) for x in m.group(2).split(",")[:3]]
+        return (parts[1], parts[2])
+    except (ValueError, IndexError):
+        return None
+
+
+def mr_rgb(smdi: np.ndarray | None, ao: np.ndarray | None, const: tuple | None) -> np.ndarray:
+    """The glTF metal/roughness image: red the ambient shadow (its green; 255 none), green roughness, blue metal."""
+    from PIL import Image
+
+    shapes = [x.shape[:2] for x in (smdi, ao) if x is not None]
+    h, w = max(shapes, key=lambda s: s[0] * s[1]) if shapes else (4, 4)
+
+    def fit(x):
+        if x.shape[:2] == (h, w):
+            return x
+        return np.asarray(Image.fromarray(np.ascontiguousarray(x[..., :3])).resize((w, h), Image.BILINEAR))
+
+    if smdi is not None:
+        s = fit(smdi).astype(np.float32) / 255
+        rough, metal = smdi_to_rm(s[..., 1], s[..., 2])
+    else:
+        sp, gl = const if const else (0.0, 0.1)
+        rough, metal = (np.full((h, w), v, np.float32) for v in smdi_to_rm(sp, gl))
+    red = fit(ao)[..., 1] if ao is not None else np.full((h, w), 255, np.uint8)
+    return np.stack([red, np.round(rough * 255).astype(np.uint8), np.round(metal * 255).astype(np.uint8)], -1)
+
+
 def encode(img: np.ndarray, alpha: bool, quality: int = 85) -> tuple[bytes, str]:
     from PIL import Image
 
@@ -249,23 +368,30 @@ class Images:
     """A glb's materials and images: `material(look)` gives the glTF material number of a look (images added once
     per texture); `finish(budget)` encodes them, shrinking the least-covering textures until the images fit."""
 
-    def __init__(self, looks: Looks, side: int = 1024, mask_side: int | None = None) -> None:
+    def __init__(self, looks: Looks, side: int = 1024, mask_side: int | None = None, map_side: int = 0) -> None:
         self.looks = looks
         self.side = side
         self.mask_side = mask_side or side
+        self.map_side = map_side  # normal and metal/roughness images at most this a side (0: none written)
+        self.maps: list[tuple] = []  # ("normal", path) or ("mr", smdi path, ambient shadow path, constants)
+        self._mapi: dict[tuple, int] = {}
+        self._refs: list[tuple[dict, int]] = []  # texture references to map images, numbered in `finish`
         self.materials: list[dict] = []
-        self._mat: dict[int, int] = {}
+        self._mat: dict[tuple, int] = {}  # (look, with maps) -> material
         self._tex: dict[str, int] = {}  # texture path -> image number
         self.textures: list[str] = []
         self.area: dict[str, float] = {}
         self.encoded: list[tuple[bytes, str]] = []
 
-    def material(self, n: int, area: float = 0.0) -> int:
+    def material(self, n: int, area: float = 0.0, maps: bool = True) -> int:
+        """The glTF material of look `n`; `maps` False leaves its normal and metal/roughness images out (the far
+        levels of detail draw with vertex normals and the material's factors)."""
         lk = self.looks.looks[n]
-        if n in self._mat:
+        mk = (n, bool(maps and self.map_side and (lk.nohq or lk.smdi or lk.ao)))
+        if mk in self._mat:
             if lk.image and lk.texture in self.area:
                 self.area[lk.texture] += area
-            return self._mat[n]
+            return self._mat[mk]
         r, g, b, a = lk.colour
         alpha = lk.alpha
         tex = None
@@ -295,17 +421,52 @@ class Images:
             m["alphaMode"], m["doubleSided"] = "BLEND", True
         if lk.kind:
             m["extras"] = {"kind": lk.kind}
+        if lk.smdi.startswith("#"):
+            c = smdi_const(lk.smdi)
+            if c:
+                rough, metal = smdi_to_rm(*c)
+                m["pbrMetallicRoughness"].update(roughnessFactor=round(float(rough), 4), metallicFactor=round(float(metal), 4))
+        if tex is not None and mk[1]:
+            self._add_maps(m, lk)
         self.materials.append(m)
-        self._mat[n] = len(self.materials) - 1
-        return self._mat[n]
+        self._mat[mk] = len(self.materials) - 1
+        return self._mat[mk]
+
+    def _map(self, key: tuple) -> int:
+        if key not in self._mapi:
+            self._mapi[key] = len(self.maps)
+            self.maps.append(key)
+        return self._mapi[key]
+
+    def _ref(self, key: tuple, **extra) -> dict:
+        ref = {"index": 0, **extra}
+        self._refs.append((ref, self._map(key)))
+        return ref
+
+    def _add_maps(self, m: dict, lk: Look) -> None:
+        """The look's normal map and its metal/roughness image (ambient shadow in red, also the occlusion)."""
+        ok = lambda p: bool(p) and not p.startswith("#") and self.looks.map_image(p, 16) is not None  # noqa: E731
+        if ok(lk.nohq):
+            m["normalTexture"] = self._ref(("normal", lk.nohq), texCoord=0, scale=1.0)
+        smdi = lk.smdi if ok(lk.smdi) else ""
+        ao = lk.ao if ok(lk.ao) else ""
+        if smdi or ao:
+            const = smdi_const(lk.smdi) if lk.smdi.startswith("#") else None
+            key = ("mr", smdi, ao, const)
+            pbr = m["pbrMetallicRoughness"]
+            pbr["metallicRoughnessTexture"] = self._ref(key)
+            pbr["roughnessFactor"], pbr["metallicFactor"] = 1.0, 1.0
+            if ao:
+                m["occlusionTexture"] = self._ref(key)
 
     def _alpha_of(self, path: str) -> bool:
         return any(m.get("alphaMode") in ("MASK", "BLEND") and
                    m["pbrMetallicRoughness"].get("baseColorTexture", {}).get("index") == self._tex[path]
                    for m in self.materials)
 
-    def finish(self, budget: int | None = None) -> list[tuple[bytes, str]]:
-        """The images in order, encoded; with `budget` (bytes) the least-covering textures are halved until they fit."""
+    def finish(self, budget: int | None = None, map_budget: int | None = None) -> list[tuple[bytes, str]]:
+        """The images in order, encoded (base colours, then the normal and metal/roughness maps); with `budget`
+        (bytes) the least-covering textures are halved until they fit, with `map_budget` the largest maps."""
         sides = []
         for p in self.textures:
             sides.append(min(self.side, self.mask_side) if self._alpha_of(p) else self.side)
@@ -332,5 +493,43 @@ class Images:
                 total -= len(out[k][0])
                 out[k] = enc(k)
                 total += len(out[k][0])
+        out += self._finish_maps(map_budget, len(out))
         self.encoded = out
+        return out
+
+    def _finish_maps(self, budget: int | None, first: int) -> list[tuple[bytes, str]]:
+        """The normal and metal/roughness images (JPEG q 90), halved from the largest until they fit `budget`; the
+        materials' references to them numbered after the `first` base colour images."""
+        if not self.maps:
+            return []
+        sides = [self.map_side] * len(self.maps)
+
+        def enc(k: int) -> tuple[bytes, str]:
+            key = self.maps[k]
+            if key[0] == "normal":
+                img = self.looks.map_image(key[1], sides[k])
+                rgb = normal_rgb(img) if img is not None else np.full((4, 4, 3), (128, 128, 255), np.uint8)
+            else:
+                smdi = self.looks.map_image(key[1], sides[k]) if key[1] else None
+                ao = self.looks.map_image(key[2], sides[k]) if key[2] else None
+                rgb = mr_rgb(smdi, ao, key[3])
+            sides[k] = max(rgb.shape[:2])
+            return encode(rgb, False, 90)
+
+        out = [enc(k) for k in range(len(self.maps))]
+        if budget:
+            total = sum(len(b) for b, _m in out)
+            for _ in range(64):
+                if total <= budget:
+                    break
+                cand = [k for k in range(len(out)) if sides[k] > 32]
+                if not cand:
+                    break
+                k = max(cand, key=lambda i: len(out[i][0]))
+                sides[k] //= 2
+                total -= len(out[k][0])
+                out[k] = enc(k)
+                total += len(out[k][0])
+        for ref, j in self._refs:
+            ref["index"] = first + j
         return out

@@ -22,7 +22,9 @@ Per vehicle class (`CfgVehicles`, public, a tank, car, helicopter, plane, boat o
   glass `BLEND`, alpha-tested textures (nets, grilles, decals) `MASK`; COLOR_0 on every primitive is the
   texture's average colour (the `AVGC` tag every `.paa` carries, or a procedural texture's colour), so an
   untextured or far draw keeps the colours; images at most `IMAGE_SIDE` a side, shared by all levels, JPEG unless
-  their alpha is used, shrunk until a file's images fit `IMAGE_BUDGET`;
+  their alpha is used, shrunk until a file's images fit `IMAGE_BUDGET`; lod0's materials also carry the rvmat's
+  normal map and its specular/gloss + ambient shadow as metal/roughness and occlusion (at most `MAP_SIDE` a side,
+  `MAP_BUDGET` in all; lod1 and lod2 reference none);
 * true size, in the figure frame (x forward, y up, z right, metres) about the vehicle's own origin, the point the
   game places (its land contact for ground vehicles);
 * the damage model under `dm`: per hit point (`HitPoints` of the class and its turrets) the Fire Geometry
@@ -51,11 +53,14 @@ from .looks import Images, Looks
 from .odol import HIDE, ROTATION, ROTATION_X, ROTATION_Y, ROTATION_Z, Model, OdolError, read_model
 
 GAME = "arma3"
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 #: A unit file's images: longest side, and the most bytes they take together (the least-covering shrink first).
 IMAGE_SIDE = 1024
 IMAGE_BUDGET = 3_000_000
+#: Normal and metal/roughness images (lod0 only): at most this a side, and in all per unit file.
+MAP_SIDE = 512
+MAP_BUDGET = 2_000_000
 
 #: A part over this many vertices is split (`hull`, `hull.2`, ...): the viewer packs a part's vertices in 16 bits.
 VERT_CAP = 65000
@@ -1009,7 +1014,7 @@ class _Bin:
                 self.accessors.append({"bufferView": self.add(q.tobytes(), 34962), "componentType": 5126,
                                        "count": len(q), "type": "VEC2"})
                 prim["attributes"]["TEXCOORD_0"] = len(self.accessors) - 1
-                prim["material"] = images.material(int(lk), area)
+                prim["material"] = images.material(int(lk), area, maps=count_area)
             prims.append(prim)
         return {"primitives": prims}
 
@@ -1025,7 +1030,7 @@ def _rank(name: str):
 def write_glb(path: Path, b: Built, meta: dict, asset: dict, looks: Looks | None = None) -> int:
     """The unit file; with `looks` its parts carry their materials and images (one primitive per look)."""
     bin_ = _Bin()
-    images = Images(looks, IMAGE_SIDE) if looks is not None else None
+    images = Images(looks, IMAGE_SIDE, map_side=MAP_SIDE) if looks is not None else None
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
 
@@ -1058,7 +1063,7 @@ def write_glb(path: Path, b: Built, meta: dict, asset: dict, looks: Looks | None
             "bufferViews": bin_.views, "accessors": bin_.accessors}
     if images is not None and images.materials:
         gltf["materials"] = images.materials
-        enc = images.finish(IMAGE_BUDGET)
+        enc = images.finish(IMAGE_BUDGET, MAP_BUDGET)
         if enc:
             gltf["images"] = [{"bufferView": bin_.add(data, None), "mimeType": mime} for data, mime in enc]
             gltf["textures"] = [{"source": i, "sampler": 0} for i in range(len(enc))]

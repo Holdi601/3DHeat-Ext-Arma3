@@ -16,7 +16,8 @@ Looks as `looks.py` resolves them: images at most IMAGE_SIDE a side (256 when a 
 MANY_TEXTURES of them, so they fit the viewer's one atlas), one image per texture however often it is drawn, JPEG,
 or PNG where its alpha cuts it out (foliage, fences, nets: glTF MASK); glass BLEND. Every primitive carries COLOR_0
 (the look's colour, sRGB bytes) and, with an image, TEXCOORD_0 (repeating: a wall's UVs may run past 0..1). A
-textured material's `baseColorFactor` is white.
+textured material's `baseColorFactor` is white. Where the model's rvmat has them on the same UVs, a textured
+material also carries its normal map and metal/roughness (+ occlusion) image, MAP_SIDE at most, MAP_BUDGET in all.
 
 The ground keeps its colour map (POSITION, NORMAL, TEXCOORD_0 and one JPEG), the sea and roads their flat colours.
 """
@@ -47,6 +48,9 @@ IMAGE_SIDE = 512
 MANY_TEXTURES = 400
 #: The level's images together, at most (the least-covering textures shrink first).
 IMAGE_BUDGET = 150_000_000
+#: Placed models' normal and metal/roughness images: at most this a side, and in all per level.
+MAP_SIDE = 256
+MAP_BUDGET = 50_000_000
 #: A visual level's bytes in the file per triangle, about (for the plan, before a level is decoded).
 BYTES_PER_TRI = 33
 VEGETATION = re.compile(r"\\(plants|vegetation|tree|bush|plants_f|vegetation_f|plants2)(\\|_)|\\t_|\\b_", re.I)
@@ -308,7 +312,7 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
     if objects and models is not None and looks is not None:
         distinct = {p.model for p in objects}
         side = IMAGE_SIDE
-        images = Images(looks, side)
+        images = Images(looks, side, map_side=MAP_SIDE)
         mesh_of: dict[tuple[int, bool], int] = {}
         base_mat = len(gl_mats)
         for n, p in enumerate(objects):
@@ -354,7 +358,7 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
                   "materials": gl_mats}
     enc = list(extra_images)
     if images is not None:
-        obj = images.finish(IMAGE_BUDGET)
+        obj = images.finish(IMAGE_BUDGET, MAP_BUDGET)
         enc += obj
     if enc:
         gltf["images"] = [{"bufferView": b.view(data, None), "mimeType": mime} for data, mime in enc]
@@ -368,9 +372,11 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
                 t["index"] = -t["index"] - 1
         if images is not None:
             for m in images.materials:
-                t = m["pbrMetallicRoughness"].get("baseColorTexture")
-                if t:
-                    t["index"] += len(extra_images)
+                pbr = m["pbrMetallicRoughness"]
+                for t in (pbr.get("baseColorTexture"), pbr.get("metallicRoughnessTexture"), m.get("normalTexture"),
+                          m.get("occlusionTexture")):
+                    if t:
+                        t["index"] += len(extra_images)
     gltf["buffers"] = [{"byteLength": len(b.data)}]
     gltf["bufferViews"] = b.views
     gltf["accessors"] = b.accessors

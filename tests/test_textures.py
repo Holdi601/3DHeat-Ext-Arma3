@@ -142,6 +142,69 @@ def test_multimaterial_faces_take_their_main_layer():
     assert uv.ravel().tolist() == pytest.approx((uv0 * 4).ravel().tolist())
 
 
+def test_normal_map_layouts_and_green_as_stored():
+    # DXT5 normal maps keep x in alpha and y in green (red empty); z is rebuilt, +Y stays up as glTF has it
+    ag = np.zeros((2, 2, 4), np.uint8)
+    ag[..., 1], ag[..., 2], ag[..., 3] = 200, 255, 60
+    n = looks.normal_rgb(ag).astype(np.float32) / 127.5 - 1
+    assert n[0, 0, 0] == pytest.approx(60 / 127.5 - 1, abs=0.01) and n[0, 0, 1] == pytest.approx(200 / 127.5 - 1, abs=0.01)
+    assert np.sqrt((n ** 2).sum(-1)) == pytest.approx(np.ones((2, 2)), abs=0.02)
+    rg = np.zeros((2, 2, 4), np.uint8)
+    rg[...] = (128, 100, 240, 255)  # x in red
+    n = looks.normal_rgb(rg).astype(np.float32) / 127.5 - 1
+    assert n[0, 0, 0] == pytest.approx(0.0, abs=0.01) and n[0, 0, 1] < -0.2 and n[0, 0, 2] > 0.9
+    flat = looks.normal_rgb(np.full((1, 1, 4), (0, 128, 255, 128), np.uint8))
+    assert flat[0, 0].tolist() == pytest.approx([128, 128, 255], abs=1)
+
+
+def test_smdi_to_roughness_metal_and_ambient_shadow():
+    rough, metal = looks.smdi_to_rm(np.array([0.0, 0.2, 0.9]), np.array([1.0, 1.0, 0.5]))
+    assert rough.tolist() == pytest.approx([1.0, 0.05, 0.5]) and metal.tolist() == pytest.approx([0.0, 0.0, 1.0])
+    smdi = np.zeros((2, 2, 4), np.uint8)
+    smdi[..., 1], smdi[..., 2] = 255, 128
+    ao = np.zeros((4, 4, 4), np.uint8)
+    ao[..., 1] = 77  # the ambient shadow is in green
+    mr = looks.mr_rgb(smdi, ao, None)
+    assert mr.shape == (4, 4, 3) and (mr[..., 0] == 77).all()  # sized to the larger, red = occlusion
+    assert mr[0, 0, 2] == 255 and mr[0, 0, 1] == pytest.approx(round((1 - 128 / 255) * 255), abs=1)
+    assert (looks.mr_rgb(None, None, (0.0, 1.0))[..., 0] == 255).all()  # no ambient shadow: red full
+    assert looks.smdi_const("#(argb,8,8,3)color(1,0.2,0.8,1,smdi)") == pytest.approx((0.2, 0.8))
+
+
+def test_material_maps_on_the_base_uvs_only():
+    ident = (1.0, 0, 0, 0, 1.0, 0, 0, 0, 1, 0, 0, 0)
+    tiled = (7.0, 0, 0, 0, 7.0, 0, 0, 0, 1, 0, 0, 0)
+    fs = _FS({"a\\body_co.paa": build_paa((90, 100, 60, 255), sizes=(64, 32), packed=False),
+              "a\\body_nohq.paa": build_paa((128, 100, 240, 255), sizes=(64, 32), packed=False),
+              "a\\body_smdi.paa": build_paa((255, 40, 160, 255), sizes=(64, 32), packed=False),
+              "a\\body_as.paa": build_paa((255, 120, 255, 255), sizes=(32,), packed=False),
+              "a\\net_nohq.paa": build_paa((128, 128, 255, 255))})
+    lk = looks.Looks(fs)
+    body = _Mat("a\\body.rvmat", ["", "a\\body_nohq.paa", "#(argb,8,8,3)color(0.5,0.5,0.5,1,dt)", "a\\body_as.paa",
+                                  "a\\body_smdi.paa"], gens=[0, 0, 0, 0, 0], texgens=[(1, ident)])
+    net = _Mat("a\\net.rvmat", ["", "a\\net_nohq.paa", "#(argb,8,8,3)color(0,0.02,1,1,smdi)"], gens=[0, 1, 0],
+               texgens=[(1, ident), (1, tiled)])
+    a, b = lk.key("a\\body_co.paa", body), lk.key("a\\body_co.paa", net)
+    assert (lk.looks[a].nohq, lk.looks[a].smdi, lk.looks[a].ao) == ("a\\body_nohq.paa", "a\\body_smdi.paa", "a\\body_as.paa")
+    assert lk.looks[b].nohq == "" and lk.looks[b].smdi.startswith("#")  # a tiled normal map is not on the base UVs
+    imgs = looks.Images(lk, 64, map_side=32)
+    near, far, plain = imgs.material(a), imgs.material(a, maps=False), imgs.material(b)
+    m = imgs.materials[near]
+    assert "normalTexture" in m and "metallicRoughnessTexture" in m["pbrMetallicRoughness"] and "occlusionTexture" in m
+    assert "normalTexture" not in imgs.materials[far]  # far levels: no maps, the same base image
+    pm = imgs.materials[plain]["pbrMetallicRoughness"]
+    assert "metallicRoughnessTexture" not in pm and pm["roughnessFactor"] == pytest.approx(1 - (0.02 / 0.2) ** 0.5, abs=1e-3)
+    enc = imgs.finish(map_budget=10_000_000)
+    assert len(enc) == 3 and all(mime == "image/jpeg" for _d, mime in enc)  # base, normal, metal/roughness
+    assert m["normalTexture"]["index"] == 1 and m["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"] == 2
+    assert m["occlusionTexture"]["index"] == 2 and m["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
+    from PIL import Image
+    import io
+    assert max(Image.open(io.BytesIO(enc[1][0])).size) == 32  # at most map_side
+    mr = np.asarray(Image.open(io.BytesIO(enc[2][0])).convert("RGB")).astype(int)
+    assert abs(mr[..., 0].mean() - 120) < 6  # the ambient shadow's green in red
+
+
 # ---- the unit file -------------------------------------------------------------------------------------------------
 def test_unit_file_has_materials_images_and_colours(tmp_path, capsys):
     game, out = tmp_path / "Arma 3", tmp_path / "pack"
