@@ -140,6 +140,8 @@ class Manifest:
                 outs.append(Path(o).resolve().relative_to(Path(levels).resolve()).as_posix())
             except ValueError:
                 outs.append(Path(o).name)
+        for k in [k for k in self.entries if k.lower() == entry_key(m).lower() and k != entry_key(m)]:
+            del self.entries[k]  # the same map recorded under another case
         self.entries[entry_key(m)] = {
             "extractor_version": version,
             "game_build": build,
@@ -158,6 +160,14 @@ class Manifest:
             return MapState(m.id, m.title, state, version, m.note, m, kind)
 
         e = self.entries.get(entry_key(m))
+        if e is None:  # map ids compare in any case (`MP_Alps` is `mp_alps`)
+            key = entry_key(m).lower()
+            e = next((v for k, v in self.entries.items() if k.lower() == key), None)
+        need = g.output_version
+        if kind != "map":
+            own = (getattr(g, "content_output_versions", None) or {}).get(m.id)
+            if own and older(need, own):
+                need = own
         if e is None:
             outs = existing_outputs(g, out, m)
             if not outs:
@@ -178,7 +188,7 @@ class Manifest:
                     self.dirty = True
                 except OSError:
                     pass
-                return st("outdated" if older(version, g.output_version) else "current", version)
+                return st("outdated" if older(version, need) else "current", version)
             if _outputs_newer(outs, m.sources):
                 s = st("current")
                 s.untracked = True
@@ -202,7 +212,7 @@ class Manifest:
             # Touched: only the content says whether it changed.
             if stat.st_size != r.get("size") or sha256(s) != r.get("sha256"):
                 return st("changed", version)
-        if older(version, g.output_version):
+        if older(version, need):
             return st("outdated", version)
         return st("current", version)
 
@@ -298,9 +308,9 @@ def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) ->
         if g.maps is not None:
             maps = g.maps(game)
             states = [man.state_of(game, m, g, out, build=doc["build"], levels=levels) for m in maps]
-            ids = {m.id for m in maps}
+            ids = {m.id.lower() for m in maps}
             for mid, e in sorted(man.entries.items()):
-                if mid not in ids and not mid.startswith(CONTENT):
+                if mid.lower() not in ids and not mid.startswith(CONTENT):
                     states.append(MapState(mid, mid, "missing", e.get("extractor_version")))
         if g.contents is not None:
             contents = [c for c in g.contents(game) if getattr(c, "kind", "map") != "map"]

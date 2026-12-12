@@ -139,6 +139,64 @@ def test_install_that_gains_a_map(tmp_path, capsys):
     assert c["outdated"] == 2 and c["missing"] == 1
 
 
+def test_extract_takes_map_ids_in_any_case(tmp_path, capsys):
+    # A map id as the levels folder spells it (`MP_Alps.glb`) or lower case is the same map; an id that names
+    # nothing is said, not a silent "nothing to extract".
+    game = make_game(tmp_path, maps=("MP_Alps", "bravo"))
+    spec = fake_spec(game)
+    code, out = run(spec, "extract", "mp_alps", capsys=capsys)
+    assert code == 0 and "1 extracted" in out
+    assert (tmp_path / "levels" / "fake" / "MP_Alps" / "MP_Alps.glb").is_file()
+    code, out = run(spec, "extract", "BRAVO", "MP_ALPS", capsys=capsys)
+    assert code == 0 and "2 extracted" in out and "no map" not in out
+    code, out = run(spec, "extract", "Charlie", capsys=capsys)
+    assert code == 0 and "no map or content named 'Charlie'" in out and "nothing to extract" in out
+
+
+def test_map_recorded_in_another_case_and_content_output_versions(tmp_path):
+    # A map recorded as `MP_Alps` is the game's `mp_alps` (current, not missing; one record after a new extract);
+    # a content entry with its own later output version is outdated while the maps stay current.
+    S, M = app_spec, app_manifest
+    game = tmp_path / "game"
+    (game / "mp").mkdir(parents=True)
+    src = game / "mp" / "alps.toc"
+    src.write_bytes(b"synthetic level")
+    tab = game / "units.toc"
+    tab.write_bytes(b"synthetic table")
+    levels = tmp_path / "levels"
+    out = levels / "fake"
+    out.mkdir(parents=True)
+    for name in ("mp_alps.glb", "catalog.json"):
+        (out / name).write_bytes(b"x")
+    g = S.GameSpec("fake", "Fake Game", lambda given: game, subdir="fake",
+                   maps=lambda root: [S.MapSource("mp_alps", "Alps", [src])],
+                   extract=lambda *a: [], existing_outputs=lambda o, m: [o / f"{m.id}.glb"], output_version="0.9.0",
+                   contents=lambda root: [S.MapSource("models", "Models", [tab], kind="models"),
+                                          S.MapSource("catalog", "Catalogue", [tab], kind="catalog")],
+                   extract_content=lambda *a: [], content_output_versions={"models": "0.10.0"})
+
+    def record(man, m, outs, version):
+        man.record(game, m, outs, version, "1", levels)
+        key = next(k for k in man.entries if k.lower().endswith(m.id.lower()))
+        man.entries[key]["extracted_at"] = "2001-01-01T00:00:00Z"
+
+    man = M.Manifest(out, "heat3d-fake")
+    record(man, S.MapSource("MP_Alps", "Alps", [src]), [out / "mp_alps.glb"], "0.9.0")
+    record(man, S.MapSource("models", "m", [tab], kind="models"), [out / "catalog.json"], "0.9.0")
+    record(man, S.MapSource("catalog", "c", [tab], kind="catalog"), [out / "catalog.json"], "0.9.0")
+    man.save()
+    st = M.game_status(g, game, levels, "heat3d-fake")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "current")]
+    assert {c.id: c.state for c in st["_content_states"]} == {"models": "outdated", "catalog": "current"}
+
+    man = M.Manifest(out, "heat3d-fake")
+    record(man, S.MapSource("mp_alps", "Alps", [src]), [out / "mp_alps.glb"], "0.8.0")
+    man.save()
+    assert "MP_Alps" not in M.Manifest(out, "heat3d-fake").entries  # one record per map
+    st = M.game_status(g, game, levels, "heat3d-fake")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "outdated")]
+
+
 def test_untracked_extract_counts_as_outdated(tmp_path, capsys):
     game = tmp_path / "game"
     (game / "maps").mkdir(parents=True)

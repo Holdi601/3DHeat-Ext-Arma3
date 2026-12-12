@@ -109,6 +109,9 @@ class GameSpec:
     adopt: Callable[[Path, MapSource, Path], tuple[str, str] | None] | None = None
     #: Maps extracted by an extractor older than this are `outdated` (bump when the output changes).
     output_version: str = "0"
+    #: Per content id ("models", "catalog"): a later output version for that content alone (its format changed
+    #: while the maps' did not); the higher of the two applies.
+    content_output_versions: dict[str, str] = field(default_factory=dict)
     #: Platforms the game exists on (and this tool runs on).
     platforms: tuple[str, ...] = ("windows-x64",)
     #: Non-map content of the install (catalogue, models, gadgets ...): MapSources with kind != "map".

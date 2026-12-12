@@ -105,6 +105,9 @@ def _jobs(spec: Spec, levels: Path, found: dict, *, game_key: str | None, ids: l
           content: bool, say) -> list[tuple]:
     """(game spec, install, state, build, is content) for every map and content entry chosen."""
     jobs = []
+    wanted = {i.lower(): i for i in ids}  # map ids in any case: `MP_Alps` is `mp_alps`
+    named: set[str] = set()
+    searched = False
     for g in spec.games:
         has_maps = g.maps is not None and g.extract is not None
         has_content = g.contents is not None and g.extract_content is not None
@@ -115,15 +118,26 @@ def _jobs(spec: Spec, levels: Path, found: dict, *, game_key: str | None, ids: l
             if game_key or ids:
                 say(f"{g.label} not found")
             continue
+        searched = True
         st = game_status(g, game, levels, spec.id)
         if has_maps:
             for m in st["_states"]:
-                if m.source is not None and (m.id in ids or m.state in states):
+                key = m.id.lower()
+                if key in wanted:
+                    named.add(key)
+                if m.source is not None and (key in wanted or m.state in states):
                     jobs.append((g, game, m, st["build"], False))
         if has_content:
             for c in st["_content_states"]:
-                if c.source is not None and (CONTENT + c.id in ids or (content and c.state in states)):
+                key = (CONTENT + c.id).lower()
+                if key in wanted:
+                    named.add(key)
+                if c.source is not None and (key in wanted or (content and c.state in states)):
                     jobs.append((g, game, c, st["build"], True))
+    if searched:
+        for key, given in wanted.items():
+            if key not in named:
+                say(f"no map or content named {given!r} (`status` lists them)")
     return jobs
 
 

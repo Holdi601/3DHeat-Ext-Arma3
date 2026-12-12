@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- The app's `extract` takes map ids in any case (`altis` is `Altis`) and says when an id names no map or content
+  instead of only "nothing to extract"; a map recorded under another case is the same map, not a missing one.
+  Outputs unchanged (no new extract needed).
+
 ## 0.10.0
 
 - Surface maps: materials carry the rvmat's normal map (`_nohq`: x from alpha or red, y from green, kept +Y up as
