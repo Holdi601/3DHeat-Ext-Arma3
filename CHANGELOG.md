@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.3
+
+- `models`: what a class hides at rest (a variant's stowed door guns, the optional slat armour, an addon it lacks)
+  is no part of its damage model either, as it is no part of the drawn model: the Fire Geometry's plates and hit
+  components under those bones, and hit points whose points all lie on them, are left out of `dm`. The unarmed,
+  DAP and pylon Ghost Hawks no longer list door-gun turret and gun parts the model does not draw. Existing models
+  change only when rewritten (`models --force`, or the units by id).
+
 ## 0.10.2
 
 - `models`: a turret whose own bones draw (next to) nothing while its whole build hangs from the gun's bone - the

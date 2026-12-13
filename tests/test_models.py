@@ -92,6 +92,17 @@ def test_build_parts_joints_and_frame():
     assert len(b2.lods[0]["hull"][0]) > len(parts["hull"][0])  # the bags shown
 
 
+def test_what_is_hidden_at_rest_is_no_part_of_the_damage_model():
+    # A variant's stowed door guns: drawn nowhere, so their plates are no damage-model part either (the part check
+    # said "the game's data has a turret, none is drawn" for the unarmed and DAP Ghost Hawks).
+    m = odol.read_model(build_model(fire_bags=True))
+    dm = {name for name, *_rest in models.build(m, _unit(_cfg()), lambda tex: None, {}).dm}
+    assert "armour_plate_10mm.hull" not in dm and "armour_plate_40mm.hull" in dm and "HitHull" in dm
+    shown = dict(VEHICLE, **{"class AnimationSources": {"class showBags": {"source": "user", "initPhase": 1.0}}})
+    dm = {name for name, *_rest in models.build(m, _unit(_cfg(shown)), lambda tex: None, {}).dm}
+    assert "armour_plate_10mm.hull" in dm
+
+
 def test_hidden_bones_rules():
     m = odol.read_model(build_model())
     assert models.hidden_bones(m, 0, {}) == {3}

@@ -919,6 +919,11 @@ def damage_model(model: Model, unit: Unit, ts: list[Turret]) -> list:
     tface = np.concatenate([[k] if len(f) == 3 else [k, k] for k, f in enumerate(F.faces)]).astype(np.int64)
     fig = to_figure(F.vertices, model.centre)
     vb = F.bones
+    # What the class hides at rest (a variant's stowed door guns, an addon it lacks) is no part of its damage model
+    # either: the drawn model leaves it out (`_geometry`), so the plates and hit components under it go too.
+    values = source_values(unit.cfg)
+    hidden = hidden_bones(model, fi, values)
+    gone = np.isin(vb, list(hidden))[tri].all(axis=1) if hidden and len(vb) else np.zeros(len(tri), bool)
     vpart = np.array([parts_of_bone.get(int(b), "hull") if b >= 0 else "hull" for b in vb] or ["hull"])
     armor = max(model.armor, _float(unit.cfg.get("armor", 0.0)))
     used = np.zeros(len(F.faces), bool)
@@ -949,9 +954,12 @@ def damage_model(model: Model, unit: Unit, ts: list[Turret]) -> list:
         comp = str(h.get("armorComponent", "") or "").lower()
         sel = F.selections.get(comp) if comp else None
         faces = faces_of(sel) if sel is not None else np.zeros(0, np.int64)
+        ft = np.isin(tface, faces) & ~gone if len(faces) else None
+        if len(faces) and not ft.any():
+            used[faces] = True
+            continue  # the whole component is hidden at rest
         if len(faces):
             used[faces] = True
-            ft = np.isin(tface, faces)
             t = tri[ft]
             verts = np.unique(t)
             remap = np.full(len(fig), -1, np.int64)
@@ -962,6 +970,11 @@ def damage_model(model: Model, unit: Unit, ts: list[Turret]) -> list:
         pts_sel = H.selections.get(str(h.get("name", "")).lower()) if H is not None else None
         if pts_sel is not None and len(pts_sel.vertices):
             pv = pts_sel.vertices[pts_sel.vertices < len(H.vertices)][:400]
+            h_hidden = hidden_bones(model, hi, values)
+            if h_hidden:
+                pv = pv[~np.isin(H.bones[pv], list(h_hidden))]
+                if not len(pv):
+                    continue  # its points are all on something hidden at rest
             pts = to_figure(H.vertices[pv], model.centre)
             r = max(0.05, extras["radius"])
             v, f = _octahedra(pts, r)
@@ -973,7 +986,7 @@ def damage_model(model: Model, unit: Unit, ts: list[Turret]) -> list:
     # plates: the rest of the Fire Geometry by penetration material and part
     fsec = F.face_section()
     mat_of_face = np.array([F.sections[s].material if s >= 0 else -1 for s in fsec], np.int64)
-    rest = ~used[tface]
+    rest = ~used[tface] & ~gone
     tmat = mat_of_face[tface]
     tpart = vpart[tri[:, 0]]
     for m in sorted(set(tmat[rest].tolist())):

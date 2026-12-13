@@ -97,8 +97,9 @@ def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), s
     return out
 
 
-def build_model(proxies=()) -> bytes:
-    """The model; `proxies` are placed in its visual level (see `_lod`)."""
+def build_model(proxies=(), fire_bags: bool = False) -> bytes:
+    """The model; `proxies` are placed in its visual level (see `_lod`); `fire_bags`: the bags (hidden by default)
+    have a 10 mm plate of their own in the fire geometry."""
     skeleton = [("otocvez", ""), ("otochlaven", "otocvez"), ("koll1", ""), ("bags", "")]
     # visual level: hull, turret, gun (pointing to -z: forward), wheel, bags; a proxy's marker triangle
     parts = [((-1.5, -1.0, -3.0), (1.5, 0.5, 3.0), -1), ((-1.0, 0.5, -1.0), (1.0, 1.3, 1.0), 0),
@@ -126,10 +127,19 @@ def build_model(proxies=()) -> bytes:
     pv, pf = _box((-1.5, -1.0, -3.0), (1.5, 0.5, 3.0))
     fv = hv + pv
     ff = hf + [tuple(8 + i for i in t) for t in pf]
-    fire = _lod(fv, ff, [-1] * len(fv), [(0, 12, -1, 0), (12, 24, -1, 1)],
-                [("hit_hull", list(range(12)), [], list(range(8)))],
-                materials=[_material("a3\\data_f\\penetration\\armour.rvmat", ""),
-                           _material("a3\\data_f\\penetration\\armour_plate_40mm.rvmat", "")])
+    fbones = [-1] * len(fv)
+    fsecs = [(0, 12, -1, 0), (12, 24, -1, 1)]
+    fmats = [_material("a3\\data_f\\penetration\\armour.rvmat", ""),
+             _material("a3\\data_f\\penetration\\armour_plate_40mm.rvmat", "")]
+    if fire_bags:
+        bv, bf = _box((-1.2, 0.5, 1.5), (1.2, 1.0, 2.5))
+        ff += [tuple(len(fv) + i for i in t) for t in bf]
+        fv += bv
+        fbones += [3] * len(bv)
+        fsecs.append((24, 36, -1, 2))
+        fmats.append(_material("a3\\data_f\\penetration\\armour_plate_10mm.rvmat", ""))
+    fire = _lod(fv, ff, fbones, fsecs, [("hit_hull", list(range(12)), [], list(range(8)))], materials=fmats,
+                sub=[0, 1, 2, 3] if fire_bags else ())
     hitpts = _lod([(0, 0, 2.0), (0, 0.2, 2.2)], [], [-1, -1], [], [("hit_engine_point", [], [], [0, 1])])
     contact = _lod([(1.5, -1.0, -2.5), (-1.5, -1.0, -2.5), (1.5, -1.0, 2.5), (-1.5, -1.0, 2.5)], [], [-1] * 4, [], [])
     lods = [(1.0, visual), (7e15, fire), (5e15, hitpts), (2e15, contact)]
