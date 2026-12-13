@@ -245,3 +245,38 @@ def test_build_places_the_vehicles_own_proxies():
     assert seen == [seat]  # stores, crew and a hidden proxy are never read
     note = next(n for n in b.notes if n.startswith("left out of lod0"))
     assert "1 loadout store" in note and "1 hidden by default" in note and "1 crew" in note
+
+
+class _Skeleton:
+    """Just what `_turret_from_gun` reads of a model: bones (name, parent), animations, descendants."""
+
+    def __init__(self, bones, anims):
+        self.skeleton = bones
+        self.anims = anims
+
+    def descendants(self, bone):
+        out, todo = set(), [bone]
+        while todo:
+            b = todo.pop()
+            out.add(b)
+            todo += [i for i, (_n, p) in enumerate(self.skeleton) if p == self.skeleton[b][0]]
+        return out
+
+
+def test_a_turret_drawing_nothing_takes_the_guns_own_moving_pieces():
+    """The Mk6 mortar: its turret bone draws 9 vertices, tube, bipod and sight hang from the gun's bone; the bipod's
+    legs (animated by the elevation, countering it) turn with the turret, the tube stays the gun. Before, the gun's
+    parent turret was not drawn at all and the mortar never turned."""
+    m = _Skeleton([("otocvez", ""), ("otochlaven", "otocvez"), ("legs", "otochlaven"), ("foot", "legs"),
+                   ("tube", "otochlaven")], anims=[0, 1, 2])
+    row = [(0, None), (1, None), (2, None)]
+    explicit = {0: "turret", 1: "gun"}
+    joints = {"turret": {"joint": "yaw"}, "gun": {"joint": "pitch", "parent": "turret"}}
+    parts = {0: "turret", 1: "gun", 2: "gun", 3: "gun", 4: "gun"}
+    notes = []
+    models._turret_from_gun(m, row, {0: 9, 1: 500, 2: 1000, 3: 80, 4: 300}, explicit, parts, joints, notes)
+    assert parts == {0: "turret", 1: "gun", 2: "turret", 3: "turret", 4: "gun"} and len(notes) == 1
+    # A turret that draws itself keeps what it had.
+    parts = {0: "turret", 1: "gun", 2: "gun", 3: "gun", 4: "gun"}
+    models._turret_from_gun(m, row, {0: 900, 1: 500, 2: 1000, 3: 80, 4: 300}, explicit, parts, joints, [])
+    assert parts[2] == "gun" and parts[3] == "gun"

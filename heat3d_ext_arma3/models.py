@@ -501,7 +501,40 @@ def bone_parts(model: Model, lod: int, unit: Unit, ts: list[Turret], vb: np.ndar
         parts[b] = part
     if air and any(p == "gear" for p in parts.values()):
         joints["gear"] = {"retract": True}
+    _turret_from_gun(model, row, counts, explicit, parts, joints, notes)
     return parts, joints, notes
+
+
+#: Vertices under which a turret's own bones count as drawing nothing (a bolt or two of the mortar's base).
+TURRET_SPECK = 50
+
+
+def _turret_from_gun(model: Model, row, counts: dict[int, int], explicit: dict[int, str], parts: dict[int, str],
+                     joints: dict, notes: list[str]) -> None:
+    """A turret whose own bones draw (next to) nothing (under `TURRET_SPECK` vertices; the mortar's: 9), its whole build hanging from the gun's bone (the Mk6 mortar: tube,
+    bipod and sight): the pieces under the gun that animations of their own move (the bipod's legs and the sight,
+    which counter the elevation) turn with the turret, the gun keeps the rest (the tube) - else the gun had a parent
+    turret that was not drawn and never turned."""
+    if not counts:
+        return
+    animated = {row[i][0] for i in range(min(len(row), len(model.anims))) if row[i][0] >= 0}
+    drawn = lambda bones: sum(counts.get(b, 0) for b in bones)  # noqa: E731
+    for tname in [j for j in joints if j.split(".")[0] == "turret"]:
+        gname = "gun" + tname[len("turret"):]
+        gun_all = [b for b, p in parts.items() if p == gname]
+        if drawn(b for b, p in parts.items() if p == tname) >= max(TURRET_SPECK, 0.02 * drawn(gun_all)):
+            continue
+        gbone = next((b for b, p in explicit.items() if p == gname), -1)
+        if gbone < 0:
+            continue
+        moved: set[int] = set()
+        for b in animated:
+            if b != gbone and parts.get(b) == gname:
+                moved |= {d for d in ({b} | set(model.descendants(b))) if parts.get(d) == gname}
+        if drawn(moved) > 0 and drawn(moved) < drawn(gun_all):
+            for b in moved:
+                parts[b] = tname
+            notes.append(f"{tname}: draws nothing of its own; the gun's own moving pieces turn with it")
 
 
 def _weld(v: np.ndarray, tri: np.ndarray, col: np.ndarray, uv: np.ndarray, tl: np.ndarray):

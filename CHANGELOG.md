@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2
+
+- `models`: a turret whose own bones draw (next to) nothing while its whole build hangs from the gun's bone - the
+  Mk6 mortar's tube, bipod and sight - gives the turret the gun's own moving pieces (the bipod's legs and the sight,
+  which the game animates against the elevation); the gun keeps the tube. Before, the gun named a parent turret
+  that was not drawn, so the mortar never turned. `models --force` (or the mortars by id) rewrites them.
+
 ## 0.10.1
 
 - The app's `extract` takes map ids in any case (`altis` is `Altis`) and says when an id names no map or content
