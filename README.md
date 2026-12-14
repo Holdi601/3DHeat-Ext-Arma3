@@ -5,7 +5,8 @@ base game's and those of the DLCs you have - into 3D levels for the
 [3DHeat](https://github.com/Holdi601/3DHeat) viewer: the ground and the sea,
 the road network, every placed building and object as its own model in its own textures,
 the towns, military areas and airfields as a layout, the game's vehicles,
-weapons and factions as a catalogue, and every vehicle's own model as a local
+weapons and factions as a catalogue, and every vehicle's own model and the
+game's own soldiers (one per side and role, standing rifle-ready) as a local
 model pack.
 
 **Why would I use it?** So recordings of Arma 3 missions (OCAP and others)
@@ -38,7 +39,7 @@ python -m pip install -e .        # from a checkout: installs heat3d-arma3-maps
 heat3d-arma3-maps                 # finds the game and says what is missing
 heat3d-arma3-maps all             # every terrain not extracted yet, or changed since
 heat3d-arma3-maps catalog         # vehicles, weapons, factions, ammunition, magazines, gear, equipment, soldiers
-heat3d-arma3-maps models          # every vehicle's model, for 3DHeat to draw
+heat3d-arma3-maps models          # every vehicle's model and the soldiers, for 3DHeat to draw
 ```
 
 Levels go to `$HEAT3D_LEVELS/arma3/` when `HEAT3D_LEVELS` is set (the viewer's
@@ -68,8 +69,8 @@ are for scripts; the 3DHeat app's Extractors panel installs, updates and runs it
 | `catalog [-o FILE]` | vehicles, weapons, factions, ammunition, magazines, vests, headgear, uniforms, equipment (binoculars, night vision, radios, medical kits ...), weapon attachments, backpacks, facewear and soldiers as `catalog.json` |
 | `track` | records terrains extracted before the extractors manager kept a record, so it does not offer them again (writes no level) |
 | `identify <file>` | what an Arma 3 file is: archive, config, terrain or model |
-| `models [classes] [--force]` | the vehicles' models as a local model pack (only those new or changed since) |
-| `models --check [--json]` | how many vehicles the pack has, per kind; which are missing or out of date |
+| `models [classes] [--force]` | the vehicles' and soldiers' models as a local model pack (only those new or changed since; `soldiers` names all soldiers) |
+| `models --check [--json]` | how many vehicles and soldiers the pack has, per kind; which are missing or out of date |
 | `extract --models [--progress-json]` | the same for the 3DHeat extractors manager, one JSON line a vehicle |
 
 | `world` / `all` option | Does |
@@ -167,6 +168,35 @@ file. A game update that changes a model or class rebuilds only those
 The models are read from your install by this project's own reader of the
 binarised model format (version 73); Arma 3 Tools are not needed.
 
+## Soldiers
+
+Recordings (OCAP) give a soldier only a side and a role, never a class, so the
+pack holds one of the base game's own soldiers per side (`west` NATO, `east`
+CSAT, `guer` AAF) and role: rifleman, squad leader, autorifleman (`mg`),
+combat life saver (`medic`), rifleman AT (`at`), missile specialist AA
+(`aa`), engineer, officer, explosive specialist (`explosive`) and grenadier
+(`gl`) - 30 units, each the class itself (`B_Soldier_SL_F`) with
+`soldier:<side>:<role>` among its names, the key a recording's side and role
+give. Each soldier:
+
+- is put together as the game dresses it: the class's uniform with the body,
+  the head its identity gives (the face's texture on the head), the helmet and
+  vest it wears and its backpack, each skinned to the man's skeleton by its own
+  bone weights; the rifle in the hands with the attachments the class links
+  (optic, pointer, muzzle, bipod) and a launcher slung on the back, as the game
+  shows them with the rifle raised;
+- stands in the game's own rifle-ready pose: the first phase of the
+  stand-rifle-raised state (`AmovPercMstpSrasWrflDnon`), read from the game's
+  binarised animation (`.rtm`) by this project's own reader, each vertex moved
+  by its (up to four) bones' weights;
+- is one part (`hull`) in three levels of detail, domain `person`, anchored on
+  the ground, in the game's textures as the vehicles are;
+- carries its hit zones (`dm`): per hit point with a radius (head, neck,
+  chest, arms, legs...) spheres about its points in the Hit-points level, posed,
+  with the armour and pass-through the worn vest and helmet give it (`worn`).
+
+Glasses, hair, goggles and the holstered pistol are left out.
+
 ## Placed objects in their textures
 
 A level's buildings, walls, rocks, props and (with `--trees`) vegetation are
@@ -191,7 +221,7 @@ most 256 pixels, 50 MB in all). The ground keeps its colour map. A model that do
 The PBO archives of your own install (base game, DLC folders, and mod folders
 you name), read only: their configuration (`config.bin`), string tables, the
 binarised terrain (`.wrp`), the road network (`roads.shp`), the binarised
-models (`.p3d`) with their materials, and the textures (`.paa`, DXT1/DXT5 and
+models (`.p3d`) with their materials, the binarised animations (`.rtm`), and the textures (`.paa`, DXT1/DXT5 and
 the plain formats, packed or not; only the mip level a file needs is unpacked). Encrypted archives (`.ebo`) and encrypted entries are left
 alone and listed; signatures are not touched. Nothing is written into the
 game's folder.

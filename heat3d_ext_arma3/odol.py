@@ -202,6 +202,8 @@ class Lod:
     properties: dict[str, str]
     uv: np.ndarray | None = None  # (n, 2) float32, the first UV set (v down the image, as glTF), None if absent
     uv1: np.ndarray | None = None  # (n, 2) float32, the second UV set, None if absent
+    skin: np.ndarray | None = None  # (n, 4) the skeleton bones each vertex follows (-1 none), None without skinning
+    skin_w: np.ndarray | None = None  # (n, 4) float32, their weights, summing to 1 where a vertex follows any
 
     def triangles(self, faces=None) -> np.ndarray:
         """The faces (all, or those given) as triangles, (m, 3) vertex indices; quads split along their first diagonal."""
@@ -521,6 +523,7 @@ def _read_lod(model: Model, i: int) -> Lod:
     r.compressed(8)  # tangents
     refs = r.compressed(12)
     bones = np.full(len(verts), -1, np.int64)
+    skin = skin_w = None
     if refs:
         br = np.frombuffer(refs, "<u1").reshape(-1, 12)
         if len(br) == len(verts):
@@ -532,6 +535,14 @@ def _read_lod(model: Model, i: int) -> Lod:
             best = pairs[np.arange(len(br)), np.argmax(w, axis=1), 0]
             ok = (n > 0) & (best < len(sub))
             bones[ok] = sub[best[ok]]
+            # every listed bone with its weight (out of 255), the weights of a vertex scaled to sum to 1
+            listed = (np.arange(4)[None, :] < n[:, None]) & (pairs[:, :, 0] < len(sub))
+            skin = np.full((len(br), 4), -1, np.int64)
+            skin[listed] = sub[pairs[:, :, 0][listed]] if len(sub) else -1
+            sw = np.where(listed, pairs[:, :, 1], 0).astype(np.float32)
+            sw[(n == 1) & listed[:, 0], 0] = 1.0
+            tot = sw.sum(axis=1)
+            skin_w = np.divide(sw, tot[:, None], out=np.zeros_like(sw), where=tot[:, None] > 0)
     r.compressed(32)  # neighbours
     if ver >= 67:
         r.take("I")
@@ -544,7 +555,7 @@ def _read_lod(model: Model, i: int) -> Lod:
         if max(f) >= nv:
             raise OdolError(f"level {i}: a face points past its {nv:,} vertices")
     return Lod(i, model.resolutions[i], lod_kind(model.resolutions[i]), verts, faces, sections, selections, textures,
-               materials, proxies, bones, props, uv, uv1)
+               materials, proxies, bones, props, uv, uv1, skin, skin_w)
 
 
 def decode_uv(raw: bytes, box: tuple, n: int) -> np.ndarray | None:

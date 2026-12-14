@@ -183,7 +183,8 @@ SPEC = Spec(
                       hint="model-packs/arma3 in the viewer's levels folder; only vehicles new or changed are built")],
         argv=lambda v, levels: ["heat3d-arma3-maps", "models", "--out", v.get("out") or str(_models_folder(levels))],
         help="Every vehicle of your install in its own shape and true size, with its turret, gun, rotors and hit "
-             "zones, for 3DHeat to draw in place of a stand-in figure. Stays on this computer.",
+             "zones, and the game's own soldiers (each side and role, rifle raised), for 3DHeat to draw in place of a "
+             "stand-in figure. Stays on this computer.",
         action="Build the models")],
     min_free_gb=4.0,
     notice="Not affiliated with or endorsed by Bohemia Interactive.",

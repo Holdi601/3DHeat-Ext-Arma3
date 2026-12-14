@@ -51,9 +51,11 @@ def _material(name: str, stage_tex: str) -> bytes:
     return out
 
 
-def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), sub=(), props=(), proxies=()) -> bytes:
+def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), sub=(), props=(), proxies=(),
+         skin=None) -> bytes:
     """`sections`: (first face, end face, texture, material); `selections`: (name, faces, sections, vertices);
-    `proxies`: (model, aside + up + direction + position (12 numbers), selection, bone, marker section)."""
+    `proxies`: (model, aside + up + direction + position (12 numbers), selection, bone, marker section); `skin`: per
+    vertex up to four (sub-skeleton bone, weight out of 255) in place of `bones`' one bone each."""
     out = struct.pack("<I", len(proxies))
     for name, tr, sel, bone, sec in proxies:
         out += _z(name) + struct.pack("<12f", *tr) + struct.pack("<4i", 0, sel, bone, sec)
@@ -89,7 +91,12 @@ def _lod(verts, faces, bones, sections, selections, textures=(), materials=(), s
     out += _cond_fill(n, struct.pack("<I", 0))  # normals
     out += struct.pack("<I", 0)  # tangents
     refs = b""
-    for b in bones:
+    for k, b in enumerate(bones):
+        if skin is not None and skin[k]:
+            pairs = list(skin[k])[:4]
+            refs += struct.pack("<B3x", len(pairs)) + b"".join(struct.pack("<BB", x, w) for x, w in pairs)
+            refs += b"\0" * (8 - 2 * len(pairs))
+            continue
         refs += struct.pack("<B3x", 1 if b >= 0 else 0) + (struct.pack("<BB6x", b, 255) if b >= 0 else b"\0" * 8)
     out += _carr(refs, n)
     out += struct.pack("<I", 0)  # neighbours
@@ -202,3 +209,37 @@ def build_paa(rgba=(200, 100, 50, 255), sizes=(8, 4), packed=True, tags=True) ->
             data, w = lzo1x_literal(data), n | 0x8000
         out += struct.pack("<HH", w, n) + len(data).to_bytes(3, "little") + data
     return out + struct.pack("<HH", 0, 0)
+
+
+def odol_file(lods, skeleton=(), centre=(0.0, 0.0, 0.0), box=((-1.0, -1.0, -1.0), (1.0, 2.0, 1.0)), slots=None) -> bytes:
+    """A whole model of the given levels ((resolution, `_lod` bytes) each), skeleton ((bone, parent) each) and
+    binariser's centre, without animations; `slots`: special level name -> its index."""
+    n = len(lods)
+    lo, hi = box
+    head = b"ODOL" + struct.pack("<II", 73, 107410) + _z("\\a3\\test") + struct.pack("<I", n)
+    head += struct.pack(f"<{n}f", *[r for r, _ in lods])
+    info = struct.pack("<I2f3I", 0, 5.0, 5.0, 0, 0, 0) + struct.pack("<3f2If", 0, 0, 0, 0, 0, 0)
+    info += struct.pack("<6f", *lo, *hi) + struct.pack("<2f", 1, 1)
+    info += struct.pack("<6f", *lo, *hi) + struct.pack("<3f", *centre)
+    info += struct.pack("<15f", *([0.0] * 15)) + struct.pack("<5B", 1, 0, 0, 1, 0)
+    info += struct.pack("<4f2fBiBf", 0, 0, 0, 0, 1, 1, 0, 1, 1, 0) + struct.pack("<B", 1)
+    if skeleton:
+        info += _z("test") + struct.pack("<BI", 1, len(skeleton)) + b"".join(_z(b) + _z(p) for b, p in skeleton) + _z("")
+    else:
+        info += _z("")
+    info += struct.pack("<BI", 0, 0) + struct.pack("<4f", 80.0, 1 / 80, 2.0, 0.5) + struct.pack("<f", 1.0)
+    from heat3d_ext_arma3.odol import LOD_SLOTS
+
+    row = [-1] * 14
+    for k, v in (slots or {}).items():
+        row[LOD_SLOTS.index(k)] = v
+    info += struct.pack("<14b", *row) + struct.pack("<IB", 0, 0) + _z("") + _z("") + struct.pack("<BI", 0, 0)
+    info += b"\xff" * (12 * n) + b"\x00"  # no animations
+    table_at = len(head) + len(info)
+    offset = table_at + 8 * n + n
+    starts, ends, body = [], [], b""
+    for _r, data in lods:
+        starts.append(offset + len(body))
+        body += data
+        ends.append(offset + len(body))
+    return head + info + struct.pack(f"<{n}I", *starts) + struct.pack(f"<{n}I", *ends) + b"\x01" * n + body

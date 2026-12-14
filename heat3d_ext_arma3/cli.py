@@ -8,8 +8,9 @@ heat3d-arma3-maps layouts <world>      only the places (towns, military, airfiel
 heat3d-arma3-maps catalog [-o FILE]    vehicles, weapons, equipment and factions as catalog.json
 heat3d-arma3-maps track                record terrains extracted before the app kept a record
 heat3d-arma3-maps identify <file>      what an Arma 3 file is (PBO, config, terrain, model)
-heat3d-arma3-maps models [ids] [...]   the vehicles' models as a local model pack (model-pack.json, .glb, hit-parts.json)
-heat3d-arma3-maps models --check --json   how many vehicles the pack has, which are missing or out of date
+heat3d-arma3-maps models [ids] [...]   the vehicles' and soldiers' models as a local model pack (model-pack.json, .glb,
+                                       hit-parts.json)
+heat3d-arma3-maps models --check --json   how many vehicles and soldiers the pack has, which are missing or out of date
 
 heat3d-arma3-maps extract [ids] [--new] [--changed] [--outdated] [--progress-json]
                                        what the 3DHeat extractors manager runs (--models: the model pack)
@@ -265,6 +266,7 @@ def cmd_models(args) -> int:
                   f"{len(doc['missing'])} missing")
             for kind, row in sorted(doc["kinds"].items()):
                 print(f"  {kind:<16} {row['models']:>4} of {row['vehicles']:<4}")
+            print(f"  {'soldiers':<16} {doc['soldierModels']:>4} of {doc['soldiers']:<4}")
         return 0 if not doc["missing"] and not doc["outdated"] else 1
     quiet = args.progress_json or args.json
     rep = models.export_pack(game, out, source, wanted=args.ids or None, force=args.force,
@@ -277,7 +279,7 @@ def cmd_models(args) -> int:
     elif not args.progress_json:
         print(f"{len(rep['ok'])} written, {len(rep['unchanged'])} unchanged, {len(rep['failed'])} failed; "
               f"{rep['bytes'] / 1e6:.0f} MB in {rep['seconds']:.0f} s -> {out}")
-        print(f"pack: {cov['models']} of {cov['vehicles']} vehicles")
+        print(f"pack: {cov['models']} of {cov['vehicles']} vehicles, {cov['soldierModels']} of {cov['soldiers']} soldiers")
         for uid, why in sorted(rep["failed"].items()):
             print(f"  failed {uid}: {why}")
     return progress.done() if args.progress_json else (1 if rep["failed"] and not rep["ok"] else 0)

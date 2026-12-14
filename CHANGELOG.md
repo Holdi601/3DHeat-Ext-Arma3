@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0
+
+- `models`: the game's own soldiers, one per side (`west`, `east`, `guer`) and role (rifleman, squad leader,
+  autorifleman, combat life saver, rifleman AT, missile specialist AA, engineer, officer, explosive specialist,
+  grenadier): 30 units, dressed as the game dresses the class (uniform, head and face, helmet, vest, backpack,
+  rifle with its linked attachments, launcher on the back) and standing in the game's rifle-ready pose. Each lists
+  `soldier:<side>:<role>` among its names (what a recording's side and role give), domain `person`, with its hit
+  zones as `dm` (posed spheres per hit point, with the worn vest's and helmet's protection). `models soldiers`
+  builds just them; vehicles are left as they are. Existing packs gain them at the next `models` run.
+- New reader of the game's binarised animations (`rtm.py`, `BMTR` version 5): bones, events, phase times and per
+  phase each bone's rotation and translation relative to its parent; the model reader keeps each vertex's (up to
+  four) bones with their weights.
+
 ## 0.10.3
 
 - `models`: what a class hides at rest (a variant's stowed door guns, the optional slat armour, an addon it lacks)

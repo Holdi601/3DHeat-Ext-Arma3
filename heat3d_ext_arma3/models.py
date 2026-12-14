@@ -564,6 +564,7 @@ class _Geo:
     left_out: dict = field(default_factory=dict)
     uv: np.ndarray | None = None  # (n, 2) per vertex
     look: np.ndarray | None = None  # (m,) per triangle: the look's number (`Looks.key`), -1 none
+    src: np.ndarray | None = None  # (n,) per vertex: the level's own vertex it copies, -1 a proxy's
 
 
 def _rotor_blur_selections(cls) -> set[str]:
@@ -580,11 +581,12 @@ def _rotor_blur_selections(cls) -> set[str]:
 
 
 def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur_sel: set, load, rank: int,
-              depth: int = 0, air: bool = False) -> _Geo:
+              depth: int = 0, air: bool = False, retex: dict | None = None) -> _Geo:
     """What level `li` draws at rest: its faces less those its hide animations hide at the sources' starting values,
     muzzle flashes, rotor blur, proxy markers and hidden selections the class gives no texture; plus the proxies that
     are part of the vehicle (rotors, seats, guns, glass - `proxy_skip`), each from its own model's level of the same
-    rank, placed by its transform and following the bone it hangs on."""
+    rank, placed by its transform and following the bone it hangs on. `retex` puts other textures in place of the
+    model's own (by lower-case path: a soldier's face on the head model)."""
     L = model.lod(li)
     left: dict[str, int] = {}
     hidden = hidden_bones(model, li, values)
@@ -592,6 +594,8 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
     hide_v = np.isin(vb, list(hidden)) if hidden else np.zeros(len(vb), bool)
     fsec = L.face_section()
     sec_tex = [L.textures[s.texture] if 0 <= s.texture < len(L.textures) else "" for s in L.sections]
+    if retex:
+        sec_tex = [retex.get(t.lower(), t) for t in sec_tex]
     sec_paint = np.zeros(len(L.sections), bool)
     # untextured sections without a material: the proxies' marker triangles (crew, flags, lights, flashes)
     drop_sec = np.array([s.texture < 0 and s.material < 0 for s in L.sections], bool)
@@ -678,6 +682,7 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
         tc = (np.clip(lc, 0, 1) * 255).round().astype(np.uint8)[np.where(sec_of_tri >= 0, sec_of_tri, len(sec_tex))]
         vcol[tri[keep].reshape(-1)] = np.repeat(tc[keep], 3, axis=0)
     vs, ts_, cs, bs, gs = [L.vertices.astype(np.float64)], [], [vcol], [vb.astype(np.int64)], []
+    srcs = [np.arange(len(L.vertices), dtype=np.int64)]
     uvs, ls = [uv0.astype(np.float32)], []
     base = len(L.vertices)
     # multimaterial sections (layers blended by a mask): each face its main layer's tiling texture, on corners of
@@ -698,6 +703,7 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
         cs.append(np.repeat(cc, 3, axis=0))
         uvs.append(nuv.reshape(-1, 2).astype(np.float32))
         bs.append(vb[tt.reshape(-1)].astype(np.int64))
+        srcs.append(tt.reshape(-1).astype(np.int64))
         ts_.append(base + np.arange(3 * n).reshape(-1, 3))
         ls.append(lk)
         gs.append(tgear[sel])
@@ -747,12 +753,13 @@ def _geometry(model: Model, li: int, values: dict, colours, hide_tex: dict, blur
         uvs.append(sub.uv)
         ls.append(sub.look)
         bs.append(np.full(len(w), bone if bone >= 0 else -1, np.int64))
+        srcs.append(np.full(len(w), -1, np.int64))
         gs.append(np.zeros(len(t_), bool))
         base += len(w)
         left["proxies drawn"] = left.get("proxies drawn", 0) + 1
     return _Geo(np.concatenate(vs), np.concatenate(ts_).astype(np.int64), np.concatenate(cs), np.concatenate(bs),
                 np.concatenate(gs), {k: v for k, v in left.items() if v}, np.concatenate(uvs),
-                np.concatenate(ls).astype(np.int64))
+                np.concatenate(ls).astype(np.int64), np.concatenate(srcs))
 
 
 def _level_parts(model: Model, li: int, unit: Unit, ts: list[Turret], geo: _Geo) -> tuple[dict, dict, list]:
@@ -1296,6 +1303,13 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
                 progress.map(n, u.id, False, str(exc))
             if log:
                 log(f"  {u.id}: FAILED {exc}")
+    # the soldiers (one of the game's own per side and role, posed: `soldiers.py`)
+    from .soldiers import export_soldiers
+
+    found = export_soldiers(game, out, source, index, colours, {x.lower() for x in wanted} if wanted else None, force,
+                            report, hit_doc, log)
+    for sid in index["units"]:
+        names.update(index["units"][sid].get("hits", {}) if index["units"][sid].get("domain") == "person" else ())
     # every class sharing a file lists the others; recordings' names of the vehicle find it as ids too
     by_file: dict[str, list[str]] = {}
     for uid, e in index["units"].items():
@@ -1303,7 +1317,8 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
     for uid, e in index["units"].items():
         al = set(by_file[e["file"]]) - {uid}
         al |= {x.strip().lower() for x in e.get("names", [])}
-        if e.get("displayName", "").strip():  # a recording names the vehicle as the game shows it
+        # a recording names the vehicle as the game shows it (a soldier's "Rifleman" is every side's: not a name)
+        if e.get("displayName", "").strip() and e.get("domain") != "person":
             al.add(e["displayName"].strip().lower())
         e["aliases"] = sorted(al)
     tmp = index_path.with_suffix(".json.part")
@@ -1315,6 +1330,8 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
     tmp.write_text(json.dumps(hits, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     tmp.replace(out / "hit-parts.json")
     report["coverage"] = coverage(units(game) if wanted else us, index)
+    report["coverage"]["soldiers"] = len(found)
+    report["coverage"]["soldierModels"] = sum(1 for s in found if s.id in index["units"])
     report["seconds"] = round(time.monotonic() - t0, 1)
     return report
 
@@ -1346,6 +1363,10 @@ def check(game, out: Path, source: str) -> dict:
         elif hashes[sp] is None or e.get("key") != look_key(u, hashes[sp]) or e.get("source") != source:
             outdated.append(u.id)
     cov = coverage(us, {"units": {k: v for k, v in have.items() if k not in missing}})
+    from .soldiers import check_soldiers
+
+    s_missing, s_outdated, s_count = check_soldiers(game, out, source, have)
     return {"game": GAME, "pack": str(out), "gameBuild": game.install.build, "packBuild": index.get("gameBuild"),
             "source": source, "packSource": index.get("source"), "vehicles": cov["vehicles"], "models": cov["models"],
-            "kinds": cov["kinds"], "missing": sorted(missing), "outdated": sorted(outdated)}
+            "kinds": cov["kinds"], "soldiers": s_count, "soldierModels": s_count - len(s_missing),
+            "missing": sorted(missing + s_missing), "outdated": sorted(outdated + s_outdated)}
