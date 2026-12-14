@@ -1324,6 +1324,10 @@ def export_pack(game, out: Path, source: str, wanted: list[str] | None = None, f
     tmp = index_path.with_suffix(".json.part")
     tmp.write_text(json.dumps(index, indent=1, ensure_ascii=False), encoding="utf-8")
     tmp.replace(index_path)
+    # units this run left alone (`models <id>`, `models soldiers`) keep their hit points: the index has them
+    for uid, e in index["units"].items():
+        if uid not in hit_doc and "hits" in e:
+            hit_doc[uid] = e["hits"]
     hits = {"format": "3dheat-hit-parts", "version": 1, "game": GAME, "gameBuild": game.install.build, "source": source,
             "names": sorted(names | {h for e in index["units"].values() for h in e.get("hits", {})}), "units": hit_doc}
     tmp = out / "hit-parts.json.part"

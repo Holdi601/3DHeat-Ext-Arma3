@@ -209,8 +209,15 @@ def test_soldiers_end_to_end(tmp_path, capsys):
     code, text, _ = _run(capsys, "models", "--check", "--json", *common)
     doc = json.loads(text)
     assert doc["soldierModels"] == 1 and "B_Soldier_SL_F" not in doc["missing"] + doc["outdated"]
+    # a vehicle of an earlier run, which `models soldiers` leaves alone, keeps its hit points in hit-parts.json
+    pack = json.loads((out / "model-pack.json").read_text(encoding="utf-8"))
+    pack["units"]["B_Test_Car_F"] = {"domain": "ground", "file": "B_Test_Car_F.glb",
+                                     "hits": {"HitHull": {"selection": "hull_hit", "armor": 1.0}}}
+    (out / "model-pack.json").write_text(json.dumps(pack), encoding="utf-8")
     code, text, _ = _run(capsys, "models", "soldiers", "--json", *common)
     assert json.loads(text)["unchanged"] == 1
+    hits = json.loads((out / "hit-parts.json").read_text(encoding="utf-8"))
+    assert set(hits["units"]) == {"B_Soldier_SL_F", "B_Test_Car_F"} and "HitHull" in hits["units"]["B_Test_Car_F"]
 
 
 def test_head_gets_the_face(tmp_path):

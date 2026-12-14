@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- `models <id>` and `models soldiers` keep the hit points of the units they leave alone in `hit-parts.json`
+  (they lost them: the file held only the units of that run).
+
 ## 0.11.0
 
 - `models`: the game's own soldiers, one per side (`west`, `east`, `guer`) and role (rifleman, squad leader,
