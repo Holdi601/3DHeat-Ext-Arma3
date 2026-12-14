@@ -190,7 +190,7 @@ def test_soldiers_end_to_end(tmp_path, capsys):
     e = pack["units"]["B_Soldier_SL_F"]
     assert e["domain"] == "person" and e["kind"] == "soldier" and e["anchor"] == "ground" and e["role"] == "leader"
     assert e["type"] == "soldier squad leader" and e["side"] == "west" and e["name"] == "NATO Squad Leader"
-    assert "soldier:west:leader" in e["aliases"] and "squad leader" not in e["aliases"]
+    assert "arma3-soldier:west:leader" in e["aliases"] and "squad leader" not in e["aliases"]
     assert e["pose"] == "AmovPercMstpSrasWrflDnon" and e["parts"] == ["hull"]
     assert set(e["worn"]) == {"animation", "head", "helmet", "vest", "rifle", "rifle:top"}
     # posed: lifted a metre by the pelvis (feet at 0.1), the rifle a metre forward (+x), the helmet on top
@@ -226,7 +226,7 @@ def test_head_gets_the_face(tmp_path):
     assert items["head"][2] == {"face": "a3\\characters_f\\heads\\data\\face_co.paa"}
     assert soldiers._hidden(s.cls) == {"camo": "a3\\characters_f\\test\\data\\camo_co.paa", "insignia": ""}
     assert soldiers.carried(g, s.cls)["rifle"][1] == {"top": "a3\\weapons_f\\test\\optic.p3d"}
-    assert soldiers.recorded_key("guer", "mg") == "soldier:guer:mg"
+    assert soldiers.recorded_key("guer", "mg") == "arma3-soldier:guer:mg"
 
 
 def test_rtm_fixture_layout():

@@ -176,7 +176,7 @@ CSAT, `guer` AAF) and role: rifleman, squad leader, autorifleman (`mg`),
 combat life saver (`medic`), rifleman AT (`at`), missile specialist AA
 (`aa`), engineer, officer, explosive specialist (`explosive`) and grenadier
 (`gl`) - 30 units, each the class itself (`B_Soldier_SL_F`) with
-`soldier:<side>:<role>` among its names, the key a recording's side and role
+`arma3-soldier:<side>:<role>` among its names, the key a recording's side and role
 give. Each soldier:
 
 - is put together as the game dresses it: the class's uniform with the body,

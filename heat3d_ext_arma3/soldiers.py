@@ -20,8 +20,8 @@ The damage model (`dm`) is the man's hit points as the game finds them: per `Hit
 `name` in the Hit-points level, posed like the body, as spheres of its `radius`, with the protection the worn vest
 and helmet give that hit point (`HitpointsProtectionInfo`).
 
-Units are the classes themselves (`B_Soldier_SL_F`); each lists `soldier:<side>:<role>` among its names, the key a
-recording's side (`west`, `east`, `guer`) and role give.
+Units are the classes themselves (`B_Soldier_SL_F`); each lists `arma3-soldier:<side>:<role>` among its names,
+the key a recording's side (`west`, `east`, `guer`) and role give.
 """
 
 from __future__ import annotations
@@ -93,8 +93,8 @@ def soldiers(game) -> list[Soldier]:
 
 
 def recorded_key(side: str, role: str) -> str:
-    """The name a recording's side and role give a soldier (`soldier:west:leader`)."""
-    return f"soldier:{side}:{role}"
+    """The name a recording's side and role give a soldier (`arma3-soldier:west:leader`)."""
+    return f"arma3-soldier:{side}:{role}"
 
 
 # ---- the pose ----------------------------------------------------------------------------------------------------
