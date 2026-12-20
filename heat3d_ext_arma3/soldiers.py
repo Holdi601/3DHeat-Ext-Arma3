@@ -391,7 +391,10 @@ def build_soldier(game, s: Soldier, colours, read, stance: str = STANCE) -> tupl
             ls.append(geo.look)
             base += len(posed)
         if r == 0 and skinned:
-            joints.update(_rig(body, skinned, stance))
+            try:
+                joints.update(_rig(body, skinned, stance))
+            except Exception as exc:  # noqa: BLE001 - no rig: the soldier is still written
+                notes.append(f"rig: not found ({type(exc).__name__}: {exc})")
         if not vs:
             return {}
         v = np.concatenate(vs)

@@ -254,10 +254,11 @@ def _shared(pos: np.ndarray, wa: np.ndarray, wz: np.ndarray) -> np.ndarray | Non
     ia, iz = np.nonzero(wa > 0.5)[0], np.nonzero(wz > 0.5)[0]
     if not len(ia) or not len(iz):
         return None
-    from scipy.spatial import cKDTree
-
-    d, _ = cKDTree(pos[ia]).query(pos[iz], k=1)
-    near = iz[d < 0.03]
+    a = pos[ia]
+    if len(a) > 4000:  # (an even spread of the earlier segment's vertices is enough to find what touches it)
+        a = a[:: len(a) // 4000 + 1]
+    near = np.array([i for k in range(0, len(iz), 512) for i, d in zip(
+        iz[k:k + 512], np.sqrt(((pos[iz[k:k + 512], None, :] - a[None, :, :]) ** 2).sum(-1)).min(1)) if d < 0.03], np.int64)
     return pos[near].mean(0) if len(near) else None
 
 
