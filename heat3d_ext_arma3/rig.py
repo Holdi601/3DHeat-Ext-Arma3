@@ -268,19 +268,17 @@ def _fill(pts: dict[str, list[float]]) -> None:
 
 
 def humanoid(pts: dict) -> str:
-    """Why the points are not a standing person's ("" where they are): every required joint, feet under knees
-    under hips under shoulders under the head, the head over the neck, the left side on the left (-z)."""
+    """Why the points are not a person's ("" where they are): every required joint, feet under hips under shoulders
+    under the head (a knee may come up, as in a crouch), the left side on the left (-z: the figure faces +x)."""
     miss = [j for j in REQUIRED if j not in pts]
     if miss:
         return "no " + ", ".join(miss)
     y = {j: pts[j][1] for j in pts}
     for s in "lr":
-        if not (y[f"ankle_{s}"] < y[f"knee_{s}"] < y[f"hip_{s}"] < y[f"shoulder_{s}"]):
-            return f"side {s}: ankle, knee, hip and shoulder not one above the other"
+        if not (y[f"ankle_{s}"] < y[f"hip_{s}"] < y[f"shoulder_{s}"] and y[f"ankle_{s}"] < y[f"knee_{s}"]):
+            return f"side {s}: ankle, hip and shoulder not one above the other"
     if y["head"] < max(y["shoulder_l"], y["shoulder_r"]) - 0.05 * (y["head"] - min(y["ankle_l"], y["ankle_r"])):
         return "head under the shoulders"
-    if "neck" in pts and y["head"] < y["neck"] - 0.02 * (y["head"] - min(y["ankle_l"], y["ankle_r"])):
-        return "head under the neck"
     if not (pts["hip_l"][2] < pts["hip_r"][2] and pts["shoulder_l"][2] < pts["shoulder_r"][2]):
         return "left side not on the left"
     return ""
