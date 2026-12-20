@@ -189,6 +189,15 @@ give. Each soldier:
   stand-rifle-raised state (`AmovPercMstpSrasWrflDnon`), read from the game's
   binarised animation (`.rtm`) by this project's own reader, each vertex moved
   by its (up to four) bones' weights;
+- comes in two more stances from the game's own animations, kneeling
+  (`AmovPknlMstpSrasWrflDnon`) and prone (`AmovPpneMstpSrasWrflDnon`), rifle
+  raised, as `<id>_crouch.glb` and `<id>_prone.glb` beside it, listed in the
+  unit's `stances` (since 0.12.0);
+- has a `rig` in `model-pack.json` (since 0.12.0): the joint centres (pelvis,
+  spine, neck, head, hips, knees, ankles, shoulders, elbows, wrists) of the
+  standing pose in the pack's figure frame, `armed: true`. The model stores no
+  joint positions (its animations move vertices), so each joint is where the
+  two body segments it joins share skinned vertices;
 - is one part (`hull`) in three levels of detail, domain `person`, anchored on
   the ground, in the game's textures as the vehicles are;
 - carries its hit zones (`dm`): per hit point with a radius (head, neck,

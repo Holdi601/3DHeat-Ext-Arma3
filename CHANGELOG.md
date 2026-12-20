@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0
+
+- `models soldiers`: each soldier gets a `rig` in `model-pack.json`: the joint centres (pelvis, spine, neck, head,
+  hips, knees, ankles, shoulders, elbows, wrists) of the rifle-raised standing pose it is written in, found where the
+  body's segments share skinned vertices (the model stores no joint positions), with `armed: true` (the rifle in
+  both hands).
+- `models soldiers`: two more stances per soldier from the game's own animations, kneeling
+  (`AmovPknlMstpSrasWrflDnon`) and prone (`AmovPpneMstpSrasWrflDnon`), rifle raised, as `<id>_crouch.glb` and
+  `<id>_prone.glb` beside the standing one, listed in the unit's `stances`. Every soldier is written again.
+
 ## 0.11.1
 
 - `models <id>` and `models soldiers` keep the hit points of the units they leave alone in `hit-parts.json`

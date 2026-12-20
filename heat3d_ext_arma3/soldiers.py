@@ -57,6 +57,9 @@ ROLES = {
 
 #: The state whose animation poses the soldiers: standing, rifle raised.
 STANCE = "AmovPercMstpSrasWrflDnon"
+#: Further stances written beside each soldier (`<id>_<stance>.glb`, listed in its `stances`): kneeling and prone,
+#: rifle raised.
+STANCES = {"crouch": "AmovPknlMstpSrasWrflDnon", "prone": "AmovPpneMstpSrasWrflDnon"}
 #: Its moves class where the soldier's class names none.
 MOVES = "CfgMovesMaleSdr"
 
@@ -144,17 +147,22 @@ def skin(points: np.ndarray, bones: np.ndarray, weights: np.ndarray, mats: np.nd
     return out
 
 
-def stance_animation(game, cls) -> tuple[Animation, str]:
-    """The class's rifle-ready standing animation and its file."""
-    from .rtm import read_rtm
-
+def stance_file(game, cls, stance: str = STANCE) -> str:
+    """The file of the class's animation for a move state (default: standing, rifle raised); "" where none."""
     moves = str(cls.get("moves", "") or MOVES)
     mv = game.config.child(moves) or game.config.child(MOVES)
     st = mv.child("States") if mv else None
-    state = st.child(STANCE) if st else None
-    path = str(state.get("file", "") or "").strip("\\").lower() if state else ""
+    state = st.child(stance) if st else None
+    return str(state.get("file", "") or "").strip("\\").lower() if state else ""
+
+
+def stance_animation(game, cls, stance: str = STANCE) -> tuple[Animation, str]:
+    """The class's animation for a move state (default: standing, rifle raised) and its file."""
+    from .rtm import read_rtm
+
+    path = stance_file(game, cls, stance)
     if not path:
-        raise OdolError(f"no {STANCE} animation in {moves}")
+        raise OdolError(f"no {stance} animation in {cls.get('moves', '') or MOVES}")
     return read_rtm(game.fs.read(path)), path
 
 
@@ -300,13 +308,14 @@ def _proxy(level, *names: str):
     return None
 
 
-def build_soldier(game, s: Soldier, colours, read) -> tuple[Built, dict]:
-    """One soldier: its parts per level (one `hull` part, posed), its damage model and what it is made of. `read`
-    gives a model by its path (None: not in the install)."""
+def build_soldier(game, s: Soldier, colours, read, stance: str = STANCE) -> tuple[Built, dict]:
+    """One soldier: its parts per level (one `hull` part, posed), its damage model and what it is made of (with
+    `rig`: its joints in the pose, rig.py). `read` gives a model by its path (None: not in the install); `stance` the
+    move state whose animation poses it."""
     body = read(shape_path(str(s.cls.get("model", ""))))
     if body is None:
         raise OdolError(f"no model for {s.id}")
-    anim, anim_file = stance_animation(game, s.cls)
+    anim, anim_file = stance_animation(game, s.cls, stance)
     mats = pose_matrices(body, anim)
     bindex = {b: i for i, (b, _p) in enumerate(body.skeleton)}
     vis = _visual(body)
@@ -373,21 +382,27 @@ def build_soldier(game, s: Soldier, colours, read) -> tuple[Built, dict]:
             else:
                 bones, weights = _weights(pc.model, li, geo.src, bindex)
             posed = skin(pts, bones, weights, mats)
+            if r == 0 and pc.name in ("body", "head"):
+                skinned.append((posed, bones, weights))  # the man himself (not his vest's or backpack's weights)
             vs.append(posed)
             ts.append(geo.t + base)
             cs.append(geo.c)
             uvs.append(geo.uv)
             ls.append(geo.look)
             base += len(posed)
+        if r == 0 and skinned:
+            joints.update(_rig(body, skinned, stance))
         if not vs:
             return {}
         v = np.concatenate(vs)
-        fig = np.stack([-v[:, 2], v[:, 1], -v[:, 0]], axis=1).astype(np.float32)
+        fig = _figure(v).astype(np.float32)
         w = _weld(fig, np.concatenate(ts), np.concatenate(cs), np.concatenate(uvs), np.concatenate(ls))
         return {"hull": w} if len(w[1]) else {}
 
     built: list[dict] = []
     tris: list[int] = []
+    joints: dict = {}
+    skinned: list = []
     for r in range(len(vis)):
         built.append(level(r))
         tris.append(_tri_count(built[-1]))
@@ -410,7 +425,30 @@ def build_soldier(game, s: Soldier, colours, read) -> tuple[Built, dict]:
     allv = np.concatenate([x[0] for x in lods[0].values()]) if lods and lods[0] else np.zeros((1, 3), np.float32)
     box = (allv.min(0), allv.max(0))
     made["notes"] = sorted(set(notes))
+    made["rig"] = joints.get("rig")
     return Built(lods, {}, dm, box, sorted(set(notes)), [vis[r] for r in chosen]), made
+
+
+def _figure(v: np.ndarray) -> np.ndarray:
+    """The binarised frame (+ centre) -> the figure frame (x forward, y up, z right)."""
+    return np.stack([-v[:, 2], v[:, 1], -v[:, 0]], axis=1)
+
+
+def _rig(body: Model, skinned: list, stance: str) -> dict:
+    """{"rig": the soldier's rig, or None}: the joints where the body's segments share skinned vertices (the model
+    stores no joint positions: its animations move vertices), posed; armed (the rifle in both hands). `skinned`:
+    (posed points, bones, weights) of each piece skinned to the body's skeleton (the uniform, the head)."""
+    from . import rig
+
+    k = max(b.shape[1] for _p, b, _w in skinned)
+    posed = np.concatenate([p for p, _b, _w in skinned])
+    bones = np.concatenate([np.pad(b, ((0, 0), (0, k - b.shape[1])), constant_values=-1) for _p, b, _w in skinned])
+    weights = np.concatenate([np.pad(w, ((0, 0), (0, k - w.shape[1]))) for _p, _b, w in skinned])
+    names = [b for b, _p in body.skeleton]
+    index = {b.lower(): i for i, b in enumerate(names)}
+    parents = [index.get(str(p).lower(), -1) for _b, p in body.skeleton]
+    pts, used = rig.points_from_skin(_figure(posed), bones, weights, names, parents)
+    return {"rig": rig.rig_block(pts, used, pose=stance, armed=True)}
 
 
 def _nested(v: np.ndarray, pc: _Piece, body: Model) -> np.ndarray:
@@ -478,7 +516,7 @@ def _person_group(name: str) -> str:
 
 # ---- the pack --------------------------------------------------------------------------------------------------
 #: Bumped when what a soldier's file holds changes (part of each soldier's key).
-SOLDIER_FORMAT = 1
+SOLDIER_FORMAT = 2
 
 
 def soldier_key(game, s: Soldier, read_bytes) -> str:
@@ -492,11 +530,10 @@ def soldier_key(game, s: Soldier, read_bytes) -> str:
     for k in sorted(arms):
         files.append(arms[k][0])
         files += [arms[k][1][x] for x in sorted(arms[k][1])]
-    try:
-        _anim, anim_file = stance_animation(game, s.cls)
-        files.append(anim_file)
-    except Exception:  # noqa: BLE001 - no animation: the build fails and says so
-        pass
+    for st in (STANCE, *STANCES.values()):
+        path = stance_file(game, s.cls, st)
+        if path:  # (no animation: the build fails and says so)
+            files.append(path)
     sums = [(f, read_bytes(f)) for f in files]
     payload = [sums, sorted(_hidden(s.cls).items()), sorted((k, sorted(v[1].items()), sorted(v[2].items()))
                                                              for k, v in items.items()),
@@ -561,12 +598,33 @@ def export_soldiers(game, out, source: str, index: dict, colours, wanted: set[st
                     "height": round(float(hi[1] - lo[1]), 3), "parts": sorted(b.lods[0]),
                     "tris": [sum(len(x[1]) for x in parts.values()) for parts in b.lods], "sourceLods": b.source_lods,
                     "dm": len(b.dm), "notes": b.notes, "role": s.role, "pose": STANCE,
-                    "worn": {k: v for k, v in made.items() if k not in ("notes", "body")}}
+                    "worn": {k: v for k, v in made.items() if k not in ("notes", "body", "rig")}}
             size = write_glb(out / fname, b, meta, {"source": source, "version": 1, "game": "arma3",
                                                     "gameBuild": game.install.build, "unit": s.id, "scale": 1},
                              looks=colours)
             report["bytes"] += size
+            stances: dict[str, str] = {}
+            for name, st in STANCES.items():
+                try:
+                    sb, _sm = build_soldier(game, s, colours, read, st)
+                except Exception as exc:  # noqa: BLE001 - a stance that does not build: the soldier stands
+                    b.notes.append(f"{name}: not built ({type(exc).__name__}: {exc})")
+                    continue
+                sname = f"{fname[:-4]}_{name}.glb"
+                slo, shi = sb.box
+                smeta = {**meta, "pose": st, "stance": name, "box": [round(float(x), 4) for x in (*slo, *shi)],
+                         "length": round(float(shi[0] - slo[0]), 3), "width": round(float(shi[2] - slo[2]), 3),
+                         "height": round(float(shi[1] - slo[1]), 3),
+                         "tris": [sum(len(x[1]) for x in parts.values()) for parts in sb.lods], "dm": len(sb.dm)}
+                report["bytes"] += write_glb(out / sname, sb, smeta,
+                                             {"source": source, "version": 1, "game": "arma3",
+                                              "gameBuild": game.install.build, "unit": s.id, "scale": 1}, looks=colours)
+                stances[name] = sname
             entry = {k: v for k, v in meta.items() if k != "unit"}
+            if made.get("rig"):
+                entry["rig"] = made["rig"]
+            if stances:
+                entry["stances"] = stances
             entry.update({"file": fname, "key": key, "gameBuild": game.install.build, "source": source,
                           "name": f"{faction} {s.name}", "displayName": s.name, "side": s.side,
                           "names": [recorded_key(s.side, s.role), f"{faction} {s.name}"], "hits": soldier_hits(s.cls)})

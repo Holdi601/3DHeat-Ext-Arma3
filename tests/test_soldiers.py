@@ -114,7 +114,7 @@ def _part(lo, hi, tex, bone_weights=None, sub=(), proxies=(), extra=None):
                 materials=[_material(tex.replace("_co.paa", ".rvmat"), "")], sub=sub, proxies=proxies, skin=skin)
 
 
-def _men(root):
+def _men(root, crouch=False):
     skel = [("pelvis", ""), ("spine", "pelvis"), ("rightarm", "spine"), ("weapon", "spine"), ("head", "spine")]
     av, af = _box((0.2, 0.3, -0.05), (0.8, 0.4, 0.05))
     arm = (av, af, [[(1, 128), (2, 127)] if x[0] < 0.5 else [(2, 255)] for x in av])
@@ -163,7 +163,8 @@ def _men(root):
             "identityTypes": ["Head_NATO"]}}},
         "class CfgHeads": {"class TestHead_A3": {"model": "\\A3\\characters_f\\heads\\head"}},
         "class CfgMovesMaleSdr": {"class States": {"class AmovPercMstpSrasWrflDnon": {
-            "file": "\\A3\\anims_f\\test\\stand.rtm"}}},
+            "file": "\\A3\\anims_f\\test\\stand.rtm"}, **({"class AmovPknlMstpSrasWrflDnon": {
+                "file": "\\A3\\anims_f\\test\\stand.rtm"}} if crouch else {})}},
     })
     addons = root / "Addons"
     pbo.write_pbo(addons / "characters_f.pbo", {"test\\man.p3d": man, "test\\helmet.p3d": helmet,
@@ -192,6 +193,8 @@ def test_soldiers_end_to_end(tmp_path, capsys):
     assert e["type"] == "soldier squad leader" and e["side"] == "west" and e["name"] == "NATO Squad Leader"
     assert "arma3-soldier:west:leader" in e["aliases"] and "squad leader" not in e["aliases"]
     assert e["pose"] == "AmovPercMstpSrasWrflDnon" and e["parts"] == ["hull"]
+    # the fixture's man has no legs: not a person's skeleton, so no rig; no crouch or prone state: no stances
+    assert "rig" not in e and "stances" not in e
     assert set(e["worn"]) == {"animation", "head", "helmet", "vest", "rifle", "rifle:top"}
     # posed: lifted a metre by the pelvis (feet at 0.1), the rifle a metre forward (+x), the helmet on top
     lo, hi = e["box"][:3], e["box"][3:]
@@ -241,3 +244,55 @@ def test_rtm_fixture_layout():
     d = _stand(lzo=())
     assert d[:4] == b"BMTR" and struct.unpack_from("<IB", d, 4) == (5, 1)
     assert struct.unpack_from("<4I", d, 0x15) == (2, 0, 6, 6) and d[0x25:0x2c] == b"pelvis\0"
+
+
+def test_crouch_stance_is_written_beside_the_soldier(tmp_path, capsys):
+    game, out = tmp_path / "Arma 3", tmp_path / "levels" / "model-packs" / "arma3"
+    _install(game)
+    _men(game, crouch=True)
+    code, text, err = _run(capsys, "models", "soldiers", "--json", "--install", str(game), "--out", str(out))
+    assert json.loads(text)["written"] == 1, err
+    e = json.loads((out / "model-pack.json").read_text(encoding="utf-8"))["units"]["B_Soldier_SL_F"]
+    assert e["stances"] == {"crouch": "b_soldier_sl_f_crouch.glb"}
+    g = _glb(out / "b_soldier_sl_f_crouch.glb")
+    meta = g["nodes"][0]["extras"]
+    assert meta["stance"] == "crouch" and meta["pose"] == "AmovPknlMstpSrasWrflDnon" and meta["anchor"] == "ground"
+    assert any("prone: not built" in n for n in e["notes"])
+
+
+def test_rig_from_the_skinned_body():
+    # An Arma-like skeleton (bones without positions): two legs, two arms, spine, neck, head, as rings of vertices
+    # each skinned half to the segment above and half to the one below, in the binarised frame (+z back, +x left).
+    names = ["pelvis", "spine", "spine1", "neck", "head", "leftshoulder", "leftarm", "leftarmroll", "leftforearm",
+             "lefthand", "rightshoulder", "rightarm", "rightforearm", "righthand", "leftupleg", "leftleg", "leftfoot",
+             "rightupleg", "rightleg", "rightfoot"]
+    parent = {"spine": "pelvis", "spine1": "spine", "neck": "spine1", "head": "neck", "leftshoulder": "spine1",
+              "leftarm": "leftshoulder", "leftarmroll": "leftarm", "leftforearm": "leftarmroll",
+              "lefthand": "leftforearm", "rightshoulder": "spine1", "rightarm": "rightshoulder",
+              "rightforearm": "rightarm", "righthand": "rightforearm", "leftupleg": "pelvis", "leftleg": "leftupleg",
+              "leftfoot": "leftleg", "rightupleg": "pelvis", "rightleg": "rightupleg", "rightfoot": "rightleg"}
+    body = SimpleNamespace(skeleton=[(n, parent.get(n, "")) for n in names])
+    k = {n: i for i, n in enumerate(names)}
+    rings = [  # (centre in the binarised frame, upper bone, lower bone)
+        ((0, 1.0, 0), "pelvis", "spine"), ((0, 1.45, 0), "neck", "spine1"), ((0, 1.6, 0), "neck", "head"),
+        ((0.2, 1.45, 0), "leftshoulder", "leftarm"), ((0.45, 1.2, 0), "leftarmroll", "leftforearm"),
+        ((0.5, 0.95, 0), "leftforearm", "lefthand"), ((-0.2, 1.45, 0), "rightshoulder", "rightarm"),
+        ((-0.45, 1.2, 0), "rightarm", "rightforearm"), ((-0.5, 0.95, 0), "rightforearm", "righthand"),
+        ((0.1, 0.95, 0), "pelvis", "leftupleg"), ((0.1, 0.5, 0), "leftupleg", "leftleg"),
+        ((0.1, 0.08, 0), "leftleg", "leftfoot"), ((-0.1, 0.95, 0), "pelvis", "rightupleg"),
+        ((-0.1, 0.5, 0), "rightupleg", "rightleg"), ((-0.1, 0.08, 0), "rightleg", "rightfoot")]
+    off = np.array([[0.02, 0, 0.02], [-0.02, 0, 0.02], [0.02, 0, -0.02], [-0.02, 0, -0.02]])
+    pos = np.concatenate([np.asarray(c) + off for c, _a, _b in rings])
+    bones = np.array([[k[a], k[b]] for _c, a, b in rings for _ in range(4)])
+    weights = np.full(bones.shape, 0.5)
+    # the rings come in pieces (the uniform, the head), one with a single bone column and unskinned points
+    loose = (np.full((4, 3), 9.0), np.full((4, 1), -1), np.zeros((4, 1)))
+    split = [(pos[:12], bones[:12], weights[:12]), loose, (pos[12:], bones[12:], weights[12:])]
+    r = soldiers._rig(body, split, "AmovPercMstpSrasWrflDnon")["rig"]
+    assert r is not None and r["pose"] == "AmovPercMstpSrasWrflDnon" and r["armed"] is True
+    p = r["points"]
+    # figure frame (-z, y, -x): the model's +x (its left) is the figure's -z
+    assert p["hip_l"] == [0.0, 0.95, -0.1] and p["knee_r"] == [0.0, 0.5, 0.1] and p["wrist_l"] == [0.0, 0.95, -0.5]
+    assert p["elbow_l"] == [0.0, 1.2, -0.45] and p["shoulder_r"] == [0.0, 1.45, 0.2] and p["head"] == [0.0, 1.6, 0.0]
+    assert p["pelvis"] == [0.0, 0.95, 0.0] and p["spine"] == [0.0, 1.0, 0.0]
+    assert r["bones"]["elbow_l"] == "leftforearm" and r["bones"]["knee_l"] == "leftleg"
