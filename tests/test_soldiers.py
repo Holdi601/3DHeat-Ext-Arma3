@@ -296,3 +296,85 @@ def test_rig_from_the_skinned_body():
     assert p["elbow_l"] == [0.0, 1.2, -0.45] and p["shoulder_r"] == [0.0, 1.45, 0.2] and p["head"] == [0.0, 1.6, 0.0]
     assert p["pelvis"] == [0.0, 0.95, 0.0] and p["spine"] == [0.0, 1.0, 0.0]
     assert r["bones"]["elbow_l"] == "leftforearm" and r["bones"]["knee_l"] == "leftleg"
+
+
+#: Role words as recordings write them, and the role each means.
+SAID = {"2IC": "leader", "GPMG": "mg", "Pointman": "rifleman", "CTM": "rifleman", "AT": "at", "Rifleman": "rifleman",
+        "Marksman": "marksman", "Pilot": "pilot", "Sgt": "leader", "Medic": "medic", "Asst. MG": "mgAssist",
+        "IC@1-2": "leader", "MI": "rifleman", "1 Plt Commander@1 Plt HQ": "officer", "Coy Commander@Coy HQ": "officer",
+        "Sniper (2)": "sniper", "LMG": "mg", "Logistics": "engineer", "UAV Operator": "uav",
+        "Company Sgt Major": "officer", "Sniper Candidate@School": "sniper", "": "rifleman",
+        "Squad Leader": "leader", "Autorifleman": "mg", "Combat Life Saver": "medic", "Rifleman (AT)": "at",
+        "Missile Specialist (AA)": "aa", "Missile Specialist (AT)": "mat", "Explosive Specialist": "explosive",
+        "Grenadier": "gl", "Helicopter Pilot": "helipilot", "Crewman": "crew", "Spotter": "spotter",
+        "Asst. Autorifleman": "mgAssist", "Repair Specialist": "engineer", "Engineer": "engineer", "Officer": "officer"}
+
+
+def test_role_words_of_recordings():
+    got = {t: soldiers.role_of(t) for t in SAID}
+    assert got == SAID
+    assert soldiers.role_of("Medic", "CIV") == "civilian" and soldiers.role_of("Pilot", "civ") == "pilot"
+    assert soldiers.recorded("EAST", "GPMG@2-1") == "arma3-soldier:east:mg"
+    assert soldiers.recorded("INDEPENDENT", "") == "arma3-soldier:guer:rifleman"
+
+
+def test_a_role_without_a_soldier_goes_to_the_nearest():
+    got = soldiers.stand_ins({"west": {"rifleman", "leader", "mg", "sniper"}, "civ": {"civilian"}})
+    assert got[("west", "mgAssist")] == "mg" and got[("west", "spotter")] == "sniper"
+    assert got[("west", "marksman")] == "rifleman" and got[("west", "officer")] == "leader"
+    assert got[("west", "helipilot")] == "rifleman"  # heli pilot, pilot, crew: none; then the rifleman
+    assert got[("civ", "journalist")] == "civilian" and got[("civ", "pilot")] == "civilian"
+    assert all(side == "west" or side == "civ" for side, _ in got)
+    only = soldiers.stand_ins({"east": {"leader"}})
+    assert set(only.values()) == {"leader"} and len(only) == len(soldiers.ROLES)
+
+
+def test_recorded_names_go_to_the_base_factions_soldiers():
+    def s(cid, side, role, base=True):
+        return soldiers.Soldier(cid, side, role, None, cid, base=base)
+
+    found = [s("B_Soldier_F", "west", "rifleman"), s("B_Soldier_AR_F", "west", "mg"),
+             s("B_G_Soldier_F", "west", "rifleman", base=False), s("C_man_1", "civ", "civilian")]
+    got = soldiers.recorded_names(found)
+    assert "B_G_Soldier_F" not in got  # another faction's: named by its class only
+    assert "arma3-soldier:west:mgAssist" in got["B_Soldier_AR_F"] and "arma3-soldier:west:mg" in got["B_Soldier_AR_F"]
+    assert "arma3-soldier:west:rifleman" in got["B_Soldier_F"] and "arma3-soldier:west:pilot" in got["B_Soldier_F"]
+    assert got["C_man_1"] == ["arma3-soldier:civ:civilian", "arma3-soldier:civ:journalist", "arma3-soldier:civ:pilot"]
+
+
+class _Cls:
+    def __init__(self, name, **kv):
+        self.name, self.kv = name, kv
+
+    def get(self, k, default=None):
+        return self.kv.get(k, default)
+
+    def child(self, name):
+        return self.kv.get("_children", {}).get(name.lower())
+
+
+class _Game:
+    def __init__(self, classes, factions):
+        cv = _Cls("CfgVehicles", _children={c.name.lower(): c for c in classes})
+        fc = _Cls("CfgFactionClasses", _children={k.lower(): _Cls(k, displayName=v) for k, v in factions.items()})
+        self.config = _Cls("", _children={"cfgvehicles": cv, "cfgfactionclasses": fc})
+
+    def text(self, s):
+        return s
+
+
+def test_other_factions_and_civilians():
+    m = "\\a3\\characters_f\\man.p3d"
+    g = _Game([_Cls("B_Soldier_F", model=m, displayName="Rifleman"),
+               _Cls("B_G_Soldier_F", model=m, displayName="Rifleman", faction="BLU_G_F"),
+               _Cls("I_C_Soldier_F", model="", displayName="no model"),
+               _Cls("C_man_polo_1_F", model=m, displayName="Man"),
+               _Cls("C_journalist_F", model=m, displayName="Journalist")], {"BLU_G_F": "FIA (own name)"})
+    got = {s.id: s for s in soldiers.soldiers(g)}
+    assert set(got) == {"B_Soldier_F", "B_G_Soldier_F", "C_man_polo_1_F", "C_journalist_F"}
+    assert got["B_Soldier_F"].base and got["B_Soldier_F"].faction == "NATO"
+    fia = got["B_G_Soldier_F"]
+    assert not fia.base and fia.side == "west" and fia.role == "rifleman" and fia.faction == "FIA (own name)"
+    civ = got["C_man_polo_1_F"]
+    assert civ.side == "civ" and civ.role == "civilian" and civ.stance == soldiers.UNARMED
+    assert civ.stances["prone"] == "AmovPpneMstpSnonWnonDnon" and got["B_Soldier_F"].stance == soldiers.STANCE

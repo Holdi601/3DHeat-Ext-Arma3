@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.0
+
+- `models soldiers`: ten more roles per side (marksman, sniper, spotter, assistant autorifleman `mgAssist`, missile
+  specialist AT `mat`, repair specialist, UAV operator, pilot, helicopter pilot, crewman); the official content's
+  other factions (NATO Pacific and Woodland, CTRG, FIA of every side, Gendarmerie, CSAT Pacific, Spetsnaz, Syndikat,
+  LDF: whichever of their classes the install has, named by the game's own faction name); and the civilians
+  (`civ`: a civilian, a journalist, a pilot), standing, kneeling and lying as the game poses a man without a rifle.
+- `role_of` / `recorded`: a recording's role words ("GPMG", "2IC", "Asst. MG", "IC@1-2", "Plt Commander@HQ")
+  as the pack's roles, and `arma3-soldier:<side>:<role>` for every role on the base faction's soldier that has it,
+  else on the nearest one the install has (an assistant gunner on the autorifleman, a spotter on the sniper).
+  Every soldier is written again.
+
 ## 0.12.0
 
 - `models soldiers`: each soldier gets a `rig` in `model-pack.json`: the joint centres (pelvis, spine, neck, head,

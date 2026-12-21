@@ -172,12 +172,25 @@ binarised model format (version 73); Arma 3 Tools are not needed.
 
 Recordings (OCAP) give a soldier only a side and a role, never a class, so the
 pack holds one of the base game's own soldiers per side (`west` NATO, `east`
-CSAT, `guer` AAF) and role: rifleman, squad leader, autorifleman (`mg`),
-combat life saver (`medic`), rifleman AT (`at`), missile specialist AA
-(`aa`), engineer, officer, explosive specialist (`explosive`) and grenadier
-(`gl`) - 30 units, each the class itself (`B_Soldier_SL_F`) with
-`arma3-soldier:<side>:<role>` among its names, the key a recording's side and role
-give. Each soldier:
+CSAT, `guer` AAF) and role: rifleman, squad leader (`leader`), autorifleman
+(`mg`), combat life saver (`medic`), rifleman AT (`at`), missile specialist AA
+(`aa`), engineer, officer, explosive specialist (`explosive`), grenadier
+(`gl`), marksman, sniper, spotter, assistant autorifleman (`mgAssist`),
+missile specialist AT (`mat`), repair specialist (`repair`), UAV operator
+(`uav`), pilot, helicopter pilot (`helipilot`) and crewman (`crew`); and the
+civilians (`civ`: `civilian`, `journalist`, `pilot`). Each is the class itself
+(`B_Soldier_SL_F`, as missions name it). The official content's other
+factions - NATO Pacific and Woodland, CTRG, the FIA of every side, the
+Gendarmerie, CSAT Pacific, Spetsnaz, Syndikat, the LDF - add their soldiers of
+the same roles, whichever the install has, under their class names.
+
+A recording's role is free text ("GPMG", "2IC", "Asst. MG", "IC@1-2",
+"Plt Commander@HQ"); `soldiers.role_of` reads it as one of the roles above
+(anything it does not know is a rifleman), and `soldiers.recorded(side, role)`
+gives `arma3-soldier:<side>:<role>`. The base faction's soldier of that side
+and role lists that name; a role the install has no soldier of is listed on
+the nearest one it has (an assistant gunner on the autorifleman, a spotter on
+the sniper, a helicopter pilot on the pilot). Each soldier:
 
 - is put together as the game dresses it: the class's uniform with the body,
   the head its identity gives (the face's texture on the head), the helmet and
@@ -192,7 +205,9 @@ give. Each soldier:
 - comes in two more stances from the game's own animations, kneeling
   (`AmovPknlMstpSrasWrflDnon`) and prone (`AmovPpneMstpSrasWrflDnon`), rifle
   raised, as `<id>_crouch.glb` and `<id>_prone.glb` beside it, listed in the
-  unit's `stances` (since 0.12.0);
+  unit's `stances` (since 0.12.0); a civilian stands, kneels and lies as
+  the game poses a man without a rifle (`AmovPercMstpSnonWnonDnon` and its
+  kneeling and prone states);
 - has a `rig` in `model-pack.json` (since 0.12.0): the joint centres (pelvis,
   spine, neck, head, hips, knees, ankles, shoulders, elbows, wrists) of the
   standing pose in the pack's figure frame, `armed: true`. The model stores no

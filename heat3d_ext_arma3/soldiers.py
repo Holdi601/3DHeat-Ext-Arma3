@@ -20,8 +20,14 @@ The damage model (`dm`) is the man's hit points as the game finds them: per `Hit
 `name` in the Hit-points level, posed like the body, as spheres of its `radius`, with the protection the worn vest
 and helmet give that hit point (`HitpointsProtectionInfo`).
 
-Units are the classes themselves (`B_Soldier_SL_F`); each lists `arma3-soldier:<side>:<role>` among its names,
-the key a recording's side (`west`, `east`, `guer`) and role give.
+Besides the base game's NATO, CSAT and AAF, the official content's other factions (`FACTIONS`: Apex, Contact, the
+FIA, Syndikat, the LDF, the Gendarmerie...) give their soldiers of the same roles, and the civilians theirs
+(`CIVILIANS`), each standing as the game poses a man without a rifle.
+
+Units are the classes themselves (`B_Soldier_SL_F`, as missions name them). A recording names a soldier only by side
+and role, in its own words ("GPMG", "2IC", "Asst. MG"): `role_of` reads those words, and the base faction's soldier of
+that side and role lists `arma3-soldier:<side>:<role>` among its names (`west`, `east`, `guer`, `civ`); a role the
+install has no soldier for goes to the nearest one it has (`NEAREST`).
 """
 
 from __future__ import annotations
@@ -53,13 +59,108 @@ ROLES = {
     "officer": ("officer_F", "soldier officer", "Officer"),
     "explosive": ("soldier_exp_F", "soldier explosive specialist", "Explosive Specialist"),
     "gl": ("Soldier_GL_F", "soldier grenadier", "Grenadier"),
+    "marksman": ("soldier_M_F", "soldier marksman", "Marksman"),
+    "sniper": ("sniper_F", "soldier sniper", "Sniper"),
+    "spotter": ("spotter_F", "soldier spotter", "Spotter"),
+    "mgAssist": ("soldier_AAR_F", "soldier assistant machine gunner", "Asst. Autorifleman"),
+    "mat": ("soldier_AT_F", "soldier missile specialist anti-tank", "Missile Specialist (AT)"),
+    "repair": ("soldier_repair_F", "soldier repair specialist", "Repair Specialist"),
+    "uav": ("soldier_UAV_F", "soldier uav operator", "UAV Operator"),
+    "pilot": ("Pilot_F", "pilot", "Pilot"),
+    "helipilot": ("helipilot_F", "pilot helicopter", "Helicopter Pilot"),
+    "crew": ("crew_F", "crewman", "Crewman"),
 }
+
+#: The official content's other factions: class prefix -> (side, the faction's name where the game gives none). Their
+#: soldiers have the base roles' class names after the prefix; a role the faction lacks is left out.
+FACTIONS = {
+    "B_T": ("west", "NATO (Pacific)"), "B_W": ("west", "NATO (Woodland)"), "B_CTRG": ("west", "CTRG"),
+    "B_G": ("west", "FIA"), "B_GEN": ("west", "Gendarmerie"),
+    "O_T": ("east", "CSAT (Pacific)"), "O_R": ("east", "Spetsnaz"), "O_G": ("east", "FIA"),
+    "I_G": ("guer", "FIA"), "I_C": ("guer", "Syndikat"), "I_E": ("guer", "LDF"),
+}
+
+#: The civilians: role -> (class, type words, the role's name), the first the install has per role.
+CIVILIANS = {
+    "civilian": (("C_man_1", "C_man_polo_1_F", "C_Man_casual_1_F"), "civilian", "Civilian"),
+    "journalist": (("C_journalist_F",), "civilian journalist", "Journalist"),
+    "pilot": (("C_man_pilot_F",), "civilian pilot", "Pilot"),
+}
+
+#: A role the install has no soldier of for a side: the next one to stand in.
+NEAREST = {"mgAssist": "mg", "spotter": "sniper", "sniper": "marksman", "marksman": "rifleman", "mat": "at",
+           "repair": "engineer", "explosive": "engineer", "engineer": "rifleman", "uav": "rifleman",
+           "helipilot": "pilot", "pilot": "crew", "crew": "rifleman", "journalist": "civilian", "officer": "leader",
+           "leader": "rifleman", "mg": "rifleman", "medic": "rifleman", "at": "rifleman", "aa": "at", "gl": "rifleman"}
+
+#: A recording's words for a role (OCAP's `role`, a mission's role description), tried in this order; the text before
+#: an `@` (the group) only. Anything else is a rifleman.
+ROLE_WORDS: list[tuple[str, re.Pattern]] = [(k, re.compile(p, re.I)) for k, p in (
+    ("uav", r"\b(uav|drone)"),
+    ("helipilot", r"\b(heli|helicopter|rotary)\w*.*\bpilot|\bpilot\b.*\b(heli|helicopter|rotary)"),
+    ("pilot", r"\bpilot"),
+    ("crew", r"\b(crew|crewman|driver|tank commander)\b"),
+    ("officer", r"\b(commander|officer|plt|coy|hq|major|captain|capt|lieutenant|lt|co|xo|jtac|fac)\b"),
+    ("mgAssist", r"\b(asst|assistant|aar|amg)\b"),
+    ("mg", r"\b(ar|mg|lmg|gpmg|hmg|mmg|autorifleman|machine ?gunner)\b"),
+    ("medic", r"\b(medic|cls|corpsman|doc|combat life saver)\b"),
+    ("aa", r"\b(aa|anti.?air|manpads?|stinger|titan aa)\b"),
+    ("mat", r"\b(mat|hat|missile|javelin|titan|metis|nlaw)\b"),
+    ("at", r"\b(at|lat|rat|anti.?tank|rocket|rpg|maaws|carl.?gustaf)\b"),
+    ("explosive", r"\b(explosive|demo|demolition|eod)\w*"),
+    ("engineer", r"\b(engineer|sapper|logistics|repair)\w*"),
+    ("gl", r"\b(gl|ugl|grenadier|m203|m320)\b"),
+    ("spotter", r"\b(spotter|observer)\b"),
+    ("sniper", r"\bsniper"),
+    ("marksman", r"\b(marksman|dmr|dm)\b"),
+    ("leader", r"\b(sl|tl|ftl|2ic|ic|sgt|sergeant|cpl|corporal|lcpl|leader|lead|section)\b"),
+)]
+
+#: A recording's side words -> the pack's.
+SIDE_WORDS = {"west": "west", "blufor": "west", "east": "east", "opfor": "east", "guer": "guer", "independent": "guer",
+              "resistance": "guer", "indfor": "guer", "civ": "civ", "civilian": "civ"}
+
+
+def role_of(text: str, side: str = "") -> str:
+    """The pack's role for a recording's role words (`Asst. MG@1-1 Alpha` -> `mgAssist`); a civilian's is `civilian`
+    unless he is a pilot or a journalist."""
+    words = str(text or "").split("@", 1)[0]
+    if SIDE_WORDS.get(side.lower(), side.lower()) == "civ":
+        return "pilot" if re.search(r"\bpilot", words, re.I) else "journalist" if re.search(r"journalist|press", words, re.I) else "civilian"
+    return next((k for k, p in ROLE_WORDS if p.search(words)), "rifleman")
+
+
+def recorded(side: str, text: str) -> str:
+    """The name a recording's side and role words give the soldier to draw (`EAST`, `GPMG` -> `arma3-soldier:east:mg`)."""
+    sd = SIDE_WORDS.get(str(side or "").lower(), str(side or "").lower())
+    return recorded_key(sd, role_of(text, sd))
+
+
+def stand_ins(have: dict[str, set[str]]) -> dict[tuple[str, str], str]:
+    """For each side and every role a recording can name, the role whose soldier is drawn: its own where the side has
+    one, else the nearest (`NEAREST`) it has, else its first. `have`: side -> the roles of its base faction's soldiers."""
+    out = {}
+    for side, roles in have.items():
+        every = (CIVILIANS if side == "civ" else ROLES)
+        for role in every:
+            r, seen = role, set()
+            while r not in roles and r not in seen and r in NEAREST:
+                seen.add(r)
+                r = NEAREST[r]
+            if r not in roles:  # nothing near: the side's first soldier
+                r = next((k for k in every if k in roles), "")
+            if r:
+                out[(side, role)] = r
+    return out
 
 #: The state whose animation poses the soldiers: standing, rifle raised.
 STANCE = "AmovPercMstpSrasWrflDnon"
 #: Further stances written beside each soldier (`<id>_<stance>.glb`, listed in its `stances`): kneeling and prone,
 #: rifle raised.
 STANCES = {"crouch": "AmovPknlMstpSrasWrflDnon", "prone": "AmovPpneMstpSrasWrflDnon"}
+#: A man without a rifle (a civilian) stands, kneels and lies as the game poses him unarmed.
+UNARMED = "AmovPercMstpSnonWnonDnon"
+UNARMED_STANCES = {"crouch": "AmovPknlMstpSnonWnonDnon", "prone": "AmovPpneMstpSnonWnonDnon"}
 #: Its moves class where the soldier's class names none.
 MOVES = "CfgMovesMaleSdr"
 
@@ -80,18 +181,66 @@ class Soldier:
     cls: object
     name: str  # display name
     notes: list[str] = field(default_factory=list)
+    faction: str = ""
+    words: str = ""
+    #: The base faction's soldier, the one a recording's side and role name.
+    base: bool = True
+    stance: str = STANCE
+    stances: dict = field(default_factory=lambda: dict(STANCES))
+
+
+def _faction_name(game, cls, default: str) -> str:
+    """The faction's name as the game shows it (`CfgFactionClasses`), else `default`."""
+    fc = game.config.child("CfgFactionClasses")
+    f = fc.child(str(cls.get("faction", "") or "")) if fc else None
+    return (game.text(f.get("displayName", "")) if f else "") or default
 
 
 def soldiers(game) -> list[Soldier]:
-    """The base game's soldier of each side and role that the install has."""
+    """The soldier of each side and role that the install has: the base factions' (`SIDES`), the official content's
+    other factions' (`FACTIONS`) and the civilians (`CIVILIANS`)."""
     cv = game.config.child("CfgVehicles")
-    out = []
-    for side, (prefix, _num, _faction) in SIDES.items():
-        for role, (stem, _words, _shown) in ROLES.items():
-            cls = cv.child(f"{prefix}_{stem}") if cv else None
-            if cls is None or not str(cls.get("model", "") or "").strip():
-                continue
-            out.append(Soldier(cls.name, side, role, cls, game.text(cls.get("displayName", "")) or cls.name))
+    out: list[Soldier] = []
+    if cv is None:
+        return out
+
+    def man(name: str):
+        cls = cv.child(name)
+        return cls if cls is not None and str(cls.get("model", "") or "").strip() else None
+
+    def shown(cls) -> str:
+        return game.text(cls.get("displayName", "")) or cls.name
+
+    for side, (prefix, _num, faction) in SIDES.items():
+        for role, (stem, words, _shown) in ROLES.items():
+            cls = man(f"{prefix}_{stem}")
+            if cls is not None:
+                out.append(Soldier(cls.name, side, role, cls, shown(cls), faction=faction, words=words))
+    for prefix, (side, faction) in FACTIONS.items():
+        for role, (stem, words, _shown) in ROLES.items():
+            cls = man(f"{prefix}_{stem}")
+            if cls is not None and all(s.id.lower() != cls.name.lower() for s in out):
+                out.append(Soldier(cls.name, side, role, cls, shown(cls), faction=_faction_name(game, cls, faction),
+                                   words=words, base=False))
+    for role, (names, words, _shown) in CIVILIANS.items():
+        cls = next((c for c in map(man, names) if c is not None), None)
+        if cls is not None:
+            out.append(Soldier(cls.name, "civ", role, cls, shown(cls), faction="Civilians", words=words,
+                               stance=UNARMED, stances=dict(UNARMED_STANCES)))
+    return out
+
+
+def recorded_names(found: list[Soldier]) -> dict[str, list[str]]:
+    """Soldier id -> the `arma3-soldier:<side>:<role>` names it stands for: its own, and the roles its side's base
+    faction has no soldier of that it is the nearest to."""
+    base = [s for s in found if s.base]
+    have: dict[str, set[str]] = {}
+    for s in base:
+        have.setdefault(s.side, set()).add(s.role)
+    by = {(s.side, s.role): s.id for s in base}
+    out: dict[str, list[str]] = {}
+    for (side, role), drawn in sorted(stand_ins(have).items()):
+        out.setdefault(by[(side, drawn)], []).append(recorded_key(side, role))
     return out
 
 
@@ -308,10 +457,11 @@ def _proxy(level, *names: str):
     return None
 
 
-def build_soldier(game, s: Soldier, colours, read, stance: str = STANCE) -> tuple[Built, dict]:
+def build_soldier(game, s: Soldier, colours, read, stance: str | None = None) -> tuple[Built, dict]:
     """One soldier: its parts per level (one `hull` part, posed), its damage model and what it is made of (with
     `rig`: its joints in the pose, rig.py). `read` gives a model by its path (None: not in the install); `stance` the
     move state whose animation poses it."""
+    stance = stance or s.stance
     body = read(shape_path(str(s.cls.get("model", ""))))
     if body is None:
         raise OdolError(f"no model for {s.id}")
@@ -533,14 +683,14 @@ def soldier_key(game, s: Soldier, read_bytes) -> str:
     for k in sorted(arms):
         files.append(arms[k][0])
         files += [arms[k][1][x] for x in sorted(arms[k][1])]
-    for st in (STANCE, *STANCES.values()):
+    for st in (s.stance, *s.stances.values()):
         path = stance_file(game, s.cls, st)
         if path:  # (no animation: the build fails and says so)
             files.append(path)
     sums = [(f, read_bytes(f)) for f in files]
     payload = [sums, sorted(_hidden(s.cls).items()), sorted((k, sorted(v[1].items()), sorted(v[2].items()))
                                                              for k, v in items.items()),
-               s.side, s.role, FORMAT_VERSION, SOLDIER_FORMAT]
+               s.side, s.role, s.faction, FORMAT_VERSION, SOLDIER_FORMAT]
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -560,6 +710,7 @@ def export_soldiers(game, out, source: str, index: dict, colours, wanted: set[st
     from .odol import read_model
 
     found = soldiers(game)
+    stands_for = recorded_names(found)
     # (the id `soldiers` asks for all of them)
     todo = [s for s in found if wanted is None or "soldiers" in wanted or s.id.lower() in wanted]
     cache: dict[str, Model | None] = {}
@@ -593,21 +744,21 @@ def export_soldiers(game, out, source: str, index: dict, colours, wanted: set[st
             b, made = build_soldier(game, s, colours, read)
             fname = f"{re.sub(r'[^a-z0-9_-]+', '_', s.id.lower())}.glb"
             lo, hi = b.box
-            words = ROLES[s.role][1]
-            faction = SIDES[s.side][2]
+            words = s.words
+            faction = s.faction
             meta = {"unit": s.id, "kind": "soldier", "domain": "person", "type": words, "model": made["body"],
                     "anchor": "ground", "box": [round(float(x), 4) for x in (*lo, *hi)],
                     "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
                     "height": round(float(hi[1] - lo[1]), 3), "parts": sorted(b.lods[0]),
                     "tris": [sum(len(x[1]) for x in parts.values()) for parts in b.lods], "sourceLods": b.source_lods,
-                    "dm": len(b.dm), "notes": b.notes, "role": s.role, "pose": STANCE,
+                    "dm": len(b.dm), "notes": b.notes, "role": s.role, "pose": s.stance,
                     "worn": {k: v for k, v in made.items() if k not in ("notes", "body", "rig")}}
             size = write_glb(out / fname, b, meta, {"source": source, "version": 1, "game": "arma3",
                                                     "gameBuild": game.install.build, "unit": s.id, "scale": 1},
                              looks=colours)
             report["bytes"] += size
             stances: dict[str, str] = {}
-            for name, st in STANCES.items():
+            for name, st in s.stances.items():
                 try:
                     sb, _sm = build_soldier(game, s, colours, read, st)
                 except Exception as exc:  # noqa: BLE001 - a stance that does not build: the soldier stands
@@ -630,7 +781,7 @@ def export_soldiers(game, out, source: str, index: dict, colours, wanted: set[st
                 entry["stances"] = stances
             entry.update({"file": fname, "key": key, "gameBuild": game.install.build, "source": source,
                           "name": f"{faction} {s.name}", "displayName": s.name, "side": s.side,
-                          "names": [recorded_key(s.side, s.role), f"{faction} {s.name}"], "hits": soldier_hits(s.cls)})
+                          "names": [*stands_for.get(s.id, []), f"{faction} {s.name}"], "hits": soldier_hits(s.cls)})
             hit_doc[s.id] = entry["hits"]
             index["units"][s.id] = entry
             report["ok"].append(s.id)
@@ -640,6 +791,10 @@ def export_soldiers(game, out, source: str, index: dict, colours, wanted: set[st
             report["failed"][s.id] = f"{type(exc).__name__}: {exc}"
             if log:
                 log(f"  {s.id}: FAILED {exc}")
+    for s in found:  # the names a recording gives follow what the install has, also for soldiers left as they were
+        e = index["units"].get(s.id)
+        if e is not None:
+            e["names"] = [*stands_for.get(s.id, []), *(n for n in e.get("names", []) if not n.startswith("arma3-soldier:"))]
     return found
 
 
@@ -666,5 +821,6 @@ def check_soldiers(game, out, source: str, have: dict) -> tuple[list[str], list[
     return missing, outdated, len(found)
 
 
-__all__ = ["ROLES", "SIDES", "Soldier", "build_soldier", "check_soldiers", "export_soldiers", "pose_matrices",
-           "recorded_key", "skin", "soldiers", "stance_animation"]
+__all__ = ["CIVILIANS", "FACTIONS", "ROLES", "SIDES", "Soldier", "build_soldier", "check_soldiers", "export_soldiers",
+           "pose_matrices", "recorded", "recorded_key", "recorded_names", "role_of", "skin", "soldiers", "stance_animation",
+           "stand_ins"]
