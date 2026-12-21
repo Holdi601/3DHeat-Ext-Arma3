@@ -186,11 +186,13 @@ the same roles, whichever the install has, under their class names.
 
 A recording's role is free text ("GPMG", "2IC", "Asst. MG", "IC@1-2",
 "Plt Commander@HQ"); `soldiers.role_of` reads it as one of the roles above
-(anything it does not know is a rifleman), and `soldiers.recorded(side, role)`
+(anything it does not know is a rifleman), and `soldiers.recorded(side, role, slot)`
 gives `arma3-soldier:<side>:<role>`. The base faction's soldier of that side
 and role lists that name; a role the install has no soldier of is listed on
-the nearest one it has (an assistant gunner on the autorifleman, a spotter on
-the sniper, a helicopter pilot on the pilot). Each soldier:
+the nearest one it has (a spotter on the sniper, an officer on the squad
+leader, a helicopter pilot on the pilot). The 3DHeat viewer reads the role
+words the same way and, for a pack without a role, takes the same nearest
+one. Each soldier:
 
 - is put together as the game dresses it: the class's uniform with the body,
   the head its identity gives (the face's texture on the head), the helmet and

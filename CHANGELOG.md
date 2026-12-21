@@ -9,7 +9,7 @@
   (`civ`: a civilian, a journalist, a pilot), standing, kneeling and lying as the game poses a man without a rifle.
 - `role_of` / `recorded`: a recording's role words ("GPMG", "2IC", "Asst. MG", "IC@1-2", "Plt Commander@HQ")
   as the pack's roles, and `arma3-soldier:<side>:<role>` for every role on the base faction's soldier that has it,
-  else on the nearest one the install has (an assistant gunner on the autorifleman, a spotter on the sniper).
+  else on the nearest one the install has (a spotter on the sniper, an officer on the squad leader).
   Every soldier is written again.
 
 ## 0.12.0

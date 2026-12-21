@@ -88,32 +88,41 @@ CIVILIANS = {
 }
 
 #: A role the install has no soldier of for a side: the next one to stand in.
-NEAREST = {"mgAssist": "mg", "spotter": "sniper", "sniper": "marksman", "marksman": "rifleman", "mat": "at",
+NEAREST = {"mgAssist": "rifleman", "spotter": "sniper", "sniper": "marksman", "marksman": "rifleman", "mat": "at",
            "repair": "engineer", "explosive": "engineer", "engineer": "rifleman", "uav": "rifleman",
            "helipilot": "pilot", "pilot": "crew", "crew": "rifleman", "journalist": "civilian", "officer": "leader",
            "leader": "rifleman", "mg": "rifleman", "medic": "rifleman", "at": "rifleman", "aa": "at", "gl": "rifleman"}
 
-#: A recording's words for a role (OCAP's `role`, a mission's role description), tried in this order; the text before
-#: an `@` (the group) only. Anything else is a rifleman.
+#: OCAP's role class of a soldier (each frame's `Leader`, `MG`...) -> the pack's role; a plain `Man` is what the slot says.
+ROLE_CLASSES = {"leader": "leader", "officer": "officer", "mg": "mg", "medic": "medic", "at": "at", "aa": "aa",
+                "engineer": "engineer", "explosivespecialist": "explosive", "gl": "gl", "sniper": "sniper",
+                "marksman": "marksman", "pilot": "pilot", "crew": "crew"}
+
+#: A recording's words for a role (a slot's text: "GPMG", "Asst. MG", "Coy Commander@Coy HQ"), the first that matches,
+#: on the text before an `@` (the group); anything else is a rifleman. The 3DHeat viewer reads them the same way
+#: (`armaUnits.ts` `arma3SoldierUnit`): change both together.
+_GUNNER = r"\b(g?pmg|lmg|mg|ar|bar|auto.?rifleman|machine.?gunner)\b"
 ROLE_WORDS: list[tuple[str, re.Pattern]] = [(k, re.compile(p, re.I)) for k, p in (
-    ("uav", r"\b(uav|drone)"),
-    ("helipilot", r"\b(heli|helicopter|rotary)\w*.*\bpilot|\bpilot\b.*\b(heli|helicopter|rotary)"),
-    ("pilot", r"\bpilot"),
-    ("crew", r"\b(crew|crewman|driver|tank commander)\b"),
-    ("officer", r"\b(commander|officer|plt|coy|hq|major|captain|capt|lieutenant|lt|co|xo|jtac|fac)\b"),
-    ("mgAssist", r"\b(asst|assistant|aar|amg)\b"),
-    ("mg", r"\b(ar|mg|lmg|gpmg|hmg|mmg|autorifleman|machine ?gunner)\b"),
-    ("medic", r"\b(medic|cls|corpsman|doc|combat life saver)\b"),
-    ("aa", r"\b(aa|anti.?air|manpads?|stinger|titan aa)\b"),
-    ("mat", r"\b(mat|hat|missile|javelin|titan|metis|nlaw)\b"),
-    ("at", r"\b(at|lat|rat|anti.?tank|rocket|rpg|maaws|carl.?gustaf)\b"),
-    ("explosive", r"\b(explosive|demo|demolition|eod)\w*"),
-    ("engineer", r"\b(engineer|sapper|logistics|repair)\w*"),
-    ("gl", r"\b(gl|ugl|grenadier|m203|m320)\b"),
+    ("mgAssist", r"\b(asst|assistant|ammo|ammunition)\b.*" + _GUNNER + r"|\b(g?pmg|lmg|mg|ar|auto.?rifleman)\b.*\b(asst|assistant)\b"),
+    ("rifleman", r"\b(asst|assistant|ammo|ammunition)\b"),
+    ("medic", r"\b(medic|cls|cmt\d?|ctm|corpsman|medical)\b"),
+    ("uav", r"\b(uav|drone)\b"),
+    ("helipilot", r"\b(heli|helicopter|rotary)\w*\b.*\bpilot\b|\bpilot\b.*\b(heli|helicopter|rotary)"),
+    ("pilot", r"\bpilot\b"),
+    ("crew", r"\b(crew|crewman|driver)\b"),
+    ("leader", r"\b(commander|leader|sl|tl|ftl|[12]?ic|sgt|sergeant|cpl|corporal)\b"),
+    ("officer", r"\b(officer|oc|wo[12]|lt|capt|captain|major)\b"),
+    ("mg", _GUNNER),
+    ("aa", r"\b(aa|anti.?air)\b"),
+    ("mat", r"\b(mat|hat|missile|javelin|titan)\b"),
+    ("at", r"\b([lr]?at|anti.?tank)\b"),
+    ("engineer", r"\b(engineer|sapper|logistics)\b"),
+    ("repair", r"\brepair\b"),
+    ("explosive", r"\b(demo|demolitions?|explosives?)\b"),
+    ("gl", r"\b(gl|grenadier)\b"),
     ("spotter", r"\b(spotter|observer)\b"),
-    ("sniper", r"\bsniper"),
-    ("marksman", r"\b(marksman|dmr|dm)\b"),
-    ("leader", r"\b(sl|tl|ftl|2ic|ic|sgt|sergeant|cpl|corporal|lcpl|leader|lead|section)\b"),
+    ("sniper", r"\bsniper\b"),
+    ("marksman", r"\b(marksman|dmr)\b"),
 )]
 
 #: A recording's side words -> the pack's.
@@ -121,19 +130,29 @@ SIDE_WORDS = {"west": "west", "blufor": "west", "east": "east", "opfor": "east",
               "resistance": "guer", "indfor": "guer", "civ": "civ", "civilian": "civ"}
 
 
-def role_of(text: str, side: str = "") -> str:
-    """The pack's role for a recording's role words (`Asst. MG@1-1 Alpha` -> `mgAssist`); a civilian's is `civilian`
-    unless he is a pilot or a journalist."""
-    words = str(text or "").split("@", 1)[0]
+def role_of(text: str, side: str = "", slot: str = "") -> str:
+    """The pack's role for a recording's role (OCAP's role class of the frame, `Leader`, `Man`..., or a slot's text,
+    `Asst. MG@1-1` -> `mgAssist`) and its slot's text; a civilian is `civilian`, `pilot` or `journalist`."""
+    text, slot = str(text or ""), str(slot or "")
     if SIDE_WORDS.get(side.lower(), side.lower()) == "civ":
-        return "pilot" if re.search(r"\bpilot", words, re.I) else "journalist" if re.search(r"journalist|press", words, re.I) else "civilian"
-    return next((k for k, p in ROLE_WORDS if p.search(words)), "rifleman")
+        t = f"{text.split('@', 1)[0]} {slot.split('@', 1)[0]}"
+        return ("pilot" if re.search(r"\bpilot\b", t, re.I)
+                else "journalist" if re.search(r"\b(journalist|press|reporter)\b", t, re.I) else "civilian")
+    cls = ROLE_CLASSES.get(text.strip().lower())
+    if cls:
+        return cls
+    for words in (text, slot):
+        hit = next((k for k, p in ROLE_WORDS if p.search(words.split("@", 1)[0])), None)
+        if hit:
+            return hit
+    return "rifleman"
 
 
-def recorded(side: str, text: str) -> str:
-    """The name a recording's side and role words give the soldier to draw (`EAST`, `GPMG` -> `arma3-soldier:east:mg`)."""
-    sd = SIDE_WORDS.get(str(side or "").lower(), str(side or "").lower())
-    return recorded_key(sd, role_of(text, sd))
+def recorded(side: str, text: str, slot: str = "") -> str:
+    """The name a recording's side and role give the soldier to draw (`EAST`, `Man`, `GPMG` -> `arma3-soldier:east:mg`);
+    "" for a side the pack has no soldiers of."""
+    sd = SIDE_WORDS.get(str(side or "").lower().strip())
+    return recorded_key(sd, role_of(text, sd, slot)) if sd else ""
 
 
 def stand_ins(have: dict[str, set[str]]) -> dict[tuple[str, str], str]:

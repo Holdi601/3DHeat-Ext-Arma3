@@ -298,29 +298,32 @@ def test_rig_from_the_skinned_body():
     assert r["bones"]["elbow_l"] == "leftforearm" and r["bones"]["knee_l"] == "leftleg"
 
 
-#: Role words as recordings write them, and the role each means.
-SAID = {"2IC": "leader", "GPMG": "mg", "Pointman": "rifleman", "CTM": "rifleman", "AT": "at", "Rifleman": "rifleman",
-        "Marksman": "marksman", "Pilot": "pilot", "Sgt": "leader", "Medic": "medic", "Asst. MG": "mgAssist",
-        "IC@1-2": "leader", "MI": "rifleman", "1 Plt Commander@1 Plt HQ": "officer", "Coy Commander@Coy HQ": "officer",
-        "Sniper (2)": "sniper", "LMG": "mg", "Logistics": "engineer", "UAV Operator": "uav",
-        "Company Sgt Major": "officer", "Sniper Candidate@School": "sniper", "": "rifleman",
-        "Squad Leader": "leader", "Autorifleman": "mg", "Combat Life Saver": "medic", "Rifleman (AT)": "at",
-        "Missile Specialist (AA)": "aa", "Missile Specialist (AT)": "mat", "Explosive Specialist": "explosive",
-        "Grenadier": "gl", "Helicopter Pilot": "helipilot", "Crewman": "crew", "Spotter": "spotter",
-        "Asst. Autorifleman": "mgAssist", "Repair Specialist": "engineer", "Engineer": "engineer", "Officer": "officer"}
+#: A slot's words as recordings write them, and the role each means (the viewer's own test reads the same).
+SAID = {"2IC": "leader", "GPMG@1-2": "mg", "Pointman": "rifleman", "CTM": "medic", "AT": "at", "Rifleman": "rifleman",
+        "Marksman": "marksman", "Pilot": "pilot", "Sgt": "leader", "Medic (WO2)": "medic", "Asst. MG": "mgAssist",
+        "GPMG Assistant": "mgAssist", "AT Assistant": "rifleman", "IC@1-2": "leader", "Coy Commander@Coy HQ": "leader",
+        "Sniper (2)": "sniper", "LMG": "mg", "Logistics": "engineer", "UAV Operator": "uav", "": "rifleman",
+        "Squad Leader": "leader", "Autorifleman": "mg", "Combat Medical Technician Student": "medic",
+        "Rifleman (AT)": "at", "Missile Specialist (AA)": "aa", "Missile Specialist (AT)": "mat", "MAT Gunner": "mat",
+        "Explosive Specialist": "explosive", "Grenadier": "gl", "Helicopter Pilot": "helipilot", "Crewman": "crew",
+        "Spotter": "spotter", "Repair Specialist": "repair", "Engineer": "engineer", "Officer": "officer"}
 
 
 def test_role_words_of_recordings():
-    got = {t: soldiers.role_of(t) for t in SAID}
+    got = {t: soldiers.role_of("Man", "west", t) for t in SAID}
     assert got == SAID
-    assert soldiers.role_of("Medic", "CIV") == "civilian" and soldiers.role_of("Pilot", "civ") == "pilot"
-    assert soldiers.recorded("EAST", "GPMG@2-1") == "arma3-soldier:east:mg"
-    assert soldiers.recorded("INDEPENDENT", "") == "arma3-soldier:guer:rifleman"
+    assert soldiers.role_of("Leader", "west", "Rifleman") == "leader"  # OCAP's role class first
+    assert soldiers.role_of("ExplosiveSpecialist") == "explosive" and soldiers.role_of("Autorifleman") == "mg"
+    assert soldiers.role_of("Man", "CIV", "Medic") == "civilian" and soldiers.role_of("Man", "civ", "Civilian Pilot") == "pilot"
+    assert soldiers.role_of("Man", "CIVILIAN", "Press") == "journalist"
+    assert soldiers.recorded("EAST", "Man", "GPMG@2-1") == "arma3-soldier:east:mg"
+    assert soldiers.recorded("INDEPENDENT", "Man") == "arma3-soldier:guer:rifleman"
+    assert soldiers.recorded("CIV", "Man") == "arma3-soldier:civ:civilian" and soldiers.recorded("UNKNOWN", "Man") == ""
 
 
 def test_a_role_without_a_soldier_goes_to_the_nearest():
     got = soldiers.stand_ins({"west": {"rifleman", "leader", "mg", "sniper"}, "civ": {"civilian"}})
-    assert got[("west", "mgAssist")] == "mg" and got[("west", "spotter")] == "sniper"
+    assert got[("west", "mgAssist")] == "rifleman" and got[("west", "spotter")] == "sniper"
     assert got[("west", "marksman")] == "rifleman" and got[("west", "officer")] == "leader"
     assert got[("west", "helipilot")] == "rifleman"  # heli pilot, pilot, crew: none; then the rifleman
     assert got[("civ", "journalist")] == "civilian" and got[("civ", "pilot")] == "civilian"
@@ -337,7 +340,7 @@ def test_recorded_names_go_to_the_base_factions_soldiers():
              s("B_G_Soldier_F", "west", "rifleman", base=False), s("C_man_1", "civ", "civilian")]
     got = soldiers.recorded_names(found)
     assert "B_G_Soldier_F" not in got  # another faction's: named by its class only
-    assert "arma3-soldier:west:mgAssist" in got["B_Soldier_AR_F"] and "arma3-soldier:west:mg" in got["B_Soldier_AR_F"]
+    assert "arma3-soldier:west:mgAssist" in got["B_Soldier_F"] and "arma3-soldier:west:mg" in got["B_Soldier_AR_F"]
     assert "arma3-soldier:west:rifleman" in got["B_Soldier_F"] and "arma3-soldier:west:pilot" in got["B_Soldier_F"]
     assert got["C_man_1"] == ["arma3-soldier:civ:civilian", "arma3-soldier:civ:journalist", "arma3-soldier:civ:pilot"]
 
