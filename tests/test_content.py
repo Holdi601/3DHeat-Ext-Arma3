@@ -2,11 +2,14 @@
 
 import json
 
+import pytest
+
 from heat3d_ext_arma3 import LEVEL_FORMAT, __version__, cli, pbo, standalone_spec as spec
 from heat3d_ext_arma3.app.manifest import Manifest
 from heat3d_ext_arma3.cli import _installed
 from heat3d_ext_arma3.game import Game
 from heat3d_ext_arma3.install import find_install
+from heat3d_ext_arma3.library import ensure
 from heat3d_ext_arma3.manifest import record
 from heat3d_ext_arma3.track import adopt, track
 
@@ -106,6 +109,8 @@ def test_world_export_records_for_the_app(tmp_path, capsys, monkeypatch):
 
     monkeypatch.setattr("heat3d_ext_arma3.level.export", export)
     monkeypatch.setattr("heat3d_ext_arma3.layouts.build", lambda *a: {"counts": {}})
+    if not ensure():
+        pytest.skip("3DHeat GameFiles not available")
     assert cli.main(["all", "--install", str(root), "--levels", str(folder)]) == 0
     entries = Manifest(folder, "heat3d-arma3").entries
     assert list(entries) == ["Test"] and entries["Test"]["extractor_version"] == __version__
