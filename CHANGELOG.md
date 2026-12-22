@@ -1,14 +1,15 @@
 # Changelog
 
 
-## Unreleased
+## 0.14.0
 
 - Levels: every placed model is written once in its chain of the game's own visual levels (the finest with at most
   40,000 triangles, then each clearly coarser one, five at most) as an instanced kind (`props:<model>`,
   `plants:<model>`: glTF `EXT_mesh_gpu_instancing`, `extras.lods`, `extras.lodDistances`), every placement an
   instance. The 3DHeat viewer draws each placement at the level its size on screen asks for, as the game does; its
   Level detail Full, Auto and Simplified now differ. Before, one level per model within a 12-million-triangle budget
-  was copied to every placement (frame drops on a whole island). `--baked` keeps the old way.
+  was copied to every placement (frame drops on a whole island). `--baked` keeps the old way. Levels written
+  before 0.14.0 count as outdated (level format 5).
 ## 0.13.0
 
 - `models soldiers`: ten more roles per side (marksman, sniper, spotter, assistant autorifleman `mgAssist`, missile
