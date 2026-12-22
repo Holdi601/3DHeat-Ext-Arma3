@@ -155,7 +155,8 @@ def _export_one(game, world, args, folder: Path) -> int:
         report, files, wrp = export(game, world, folder, max_grid=args.max_grid, trees=args.trees,
                                     structures=not args.no_structures, roads=not args.no_roads,
                                     terrain=not args.no_terrain, meshes=not getattr(args, "boxes", False),
-                                    area=_area(getattr(args, "area", None)), level_tris=getattr(args, "level_tris", None))
+                                    area=_area(getattr(args, "area", None)), level_tris=getattr(args, "level_tris", None),
+                                    baked=getattr(args, "baked", False))
     except (WrpError, KeyError, ValueError) as exc:
         print(f"{world.id}: not exported: {exc}", file=sys.stderr)
         return 1
@@ -177,6 +178,9 @@ def _export_one(game, world, args, folder: Path) -> int:
         d = report.objects_drawn
         print(f"  structure  {d['placed']:>10,} of {report.objects:,} placed objects as {d['models']:,} models in their "
               f"textures, {d['triangles']:,} triangles, {d['images']:,} images ({d['image bytes'] / 1e6:,.1f} MB)")
+        if d.get("kinds"):
+            print(f"  instanced  {d['kinds']:>10,} kinds in {d['shapes']:,} levels of detail, "
+                  f"{d['trianglesFinest']:,} triangles all finest, {d['trianglesCoarsest']:,} all coarsest")
     else:
         print(f"  structure  {report.structures:>10,} boxes of {report.objects:,} placed objects")
     if report.terrain:
@@ -450,8 +454,11 @@ def parser() -> argparse.ArgumentParser:
     export_opts.add_argument("--boxes", action="store_true",
                              help="the placed objects as boxes of their size (before 0.9.0) instead of their own models")
     export_opts.add_argument("--area", help="only this piece of the terrain: west,south,east,north in metres (no tiled terrain)")
+    export_opts.add_argument("--baked", action="store_true",
+                             help="each placed model at one level of detail within --level-tris, a node per placement "
+                                  "(before 0.14.0), instead of its whole chain of levels as an instanced kind")
     export_opts.add_argument("--level-tris", type=int, default=None,
-                             help="the placed objects' triangles in all, at most (default 12,000,000)")
+                             help="with --baked: the placed objects' triangles in all, at most (default 12,000,000)")
     export_opts.add_argument("--no-structures", action="store_true", help="leave out the placed objects")
     export_opts.add_argument("--no-roads", action="store_true", help="leave out the road network")
     p = sub.add_parser("world", parents=[common, export_opts], help="one terrain as a level")

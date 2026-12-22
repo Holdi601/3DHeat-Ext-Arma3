@@ -252,9 +252,27 @@ def test_level_places_models_in_their_textures(tmp_path, capsys):
     pbo.write_pbo(game / "Addons" / "structures_f.pbo", {"house.p3d": build_model()}, {"prefix": "a3\\structures_f"})
     code, out, err = _run(capsys, "world", "Test", "--install", str(game), "--levels", str(levels), "--area", "0,0,200,200")
     assert code == 0, err
-    assert "placed objects as 1 models in their textures" in out
+    assert "placed objects as 1 models in their textures" in out and "instanced" in out
     g = _glb(levels / "Test.glb")
     assert not (levels / "Test.terrain.json").exists()  # an area is a sample: no tiled terrain
+    # By default each model once as an instanced kind, every placement an instance.
+    kinds = [n for n in g["nodes"] if "extensions" in n]
+    assert [n["name"] for n in kinds] == ["props:house"] and g["extensionsUsed"] == ["EXT_mesh_gpu_instancing"]
+    ex = kinds[0]["extras"]
+    assert ex["kind"] == "house" and ex["family"] == "buildings" and ex["drawAs"] == "structure" and ex["count"] >= 1
+    assert ex["levels"] == ["lod0"] and ex["lods"] == [] and "lodDistances" not in ex  # the made-up model has one level
+    inst = kinds[0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]
+    assert {"TRANSLATION", "ROTATION", "SCALE"} <= set(inst)
+    assert g["accessors"][inst["TRANSLATION"]]["count"] == ex["count"]
+    prims = g["meshes"][kinds[0]["mesh"]]["primitives"]
+    textured = [p for p in prims if "baseColorTexture" in g["materials"][p["material"]]["pbrMetallicRoughness"]]
+    assert textured and all("TEXCOORD_0" in p["attributes"] and "COLOR_0" in p["attributes"] for p in textured)
+    assert g["asset"]["extras"]["objects"] == "instanced"
+    # One level per model, a node per placement, with --baked (before 0.14.0).
+    code, out, err = _run(capsys, "world", "Test", "--install", str(game), "--levels", str(levels), "--area", "0,0,200,200",
+                          "--baked")
+    assert code == 0, err
+    g = _glb(levels / "Test.glb")
     placed = [n for n in g["nodes"] if n["name"].startswith("structure:")]
     assert placed and all(n["name"] == "structure:house" and len(n["matrix"]) == 16 for n in placed)
     assert len({n["mesh"] for n in placed}) == 1  # one mesh, many placements
@@ -285,3 +303,81 @@ def test_plan_shrinks_budgets_then_drops_the_smallest():
     assert len(kept) == 10 and om.scale < 1.0
     kept = om.plan(placed, total=105)  # past the smallest share: the smallest go first
     assert kept[0].model == 0 and len(kept) == 1
+
+
+def _quat_matrix(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_an_instance_lands_where_the_node_did(mirror):
+    rng = np.random.default_rng(5)
+    v = rng.normal(size=(6, 3)).astype(np.float32)
+    t = np.array([[0, 1, 2], [3, 4, 5]])
+    turn = np.array([[np.cos(0.7), 0, np.sin(0.7)], [0, 1, 0], [-np.sin(0.7), 0, np.cos(0.7)]]) * 1.5
+    if mirror:
+        turn[0] *= -1  # the aside row turned over: a mirrored placement
+    m = np.vstack([turn, [100.0, 5.0, 200.0]])
+    node = np.array(levelobjects.node_matrix(m)).reshape(4, 4).T
+    want = (node[:3, :3] @ v.T.astype(np.float64)).T + node[:3, 3]
+    a, tt = levelobjects.kind_placements(m[None], mirror)
+    sv, sf = levelobjects.kind_shape(v, t, mirror)
+    assert np.linalg.det(a[0]) > 0  # an instance never turns its shape over
+    q, s, exact = levelobjects.nearest_trs(a)
+    assert exact.all()
+    got = (_quat_matrix(q[0]) @ (sv.astype(np.float64) * s[0]).T).T + tt[0]
+    assert got == pytest.approx(want, abs=1e-4)
+
+    # The faces face the way the node's did (the node turned them back where its matrix mirrored).
+    def facing(p, f):
+        return np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+
+    node_faces = t if np.linalg.det(node[:3, :3]) > 0 else t[:, ::-1]
+    assert np.sign(np.einsum("ij,ij->i", facing(got, sf), facing(want, node_faces))).tolist() == [1, 1]
+
+
+def test_a_leaning_placement_keeps_its_rows():
+    shear = np.array([[1.0, 0.0, 0.0], [0.3, 1.0, 0.0], [0.0, 0.0, 1.0]])  # up leans with the ground
+    a, _t = levelobjects.kind_placements(np.vstack([shear, [0, 0, 0]])[None], False)
+    assert not levelobjects.nearest_trs(a)[2].all()
+
+
+def test_kind_chain_and_distances():
+    from .odol_fixture import _box, _lod, _material, odol_file
+
+    def boxes(n):
+        verts, faces = [], []
+        for i in range(n):
+            v, f = _box((i * 2.0, 0.0, 0.0), (i * 2.0 + 1.0, 1.0, 1.0))
+            faces += [tuple(len(verts) + k for k in t) for t in f]
+            verts += v
+        return _lod(verts, faces, [-1] * len(verts), [(0, len(faces), 0, 0)], [], textures=["a\\shed_co.paa"],
+                    materials=[_material("a\\shed.rvmat", "")])
+
+    # The game's levels: 8 boxes, 7 (hardly fewer: skipped), 4, 1; then its shadow level.
+    data = odol_file([(1.0, boxes(8)), (2.0, boxes(7)), (3.0, boxes(4)), (4.0, boxes(1)), (10000.0, boxes(1))])
+
+    class _Fs:
+        index: dict = {}
+
+        def read(self, path):
+            return data
+
+    om = levelobjects.ObjectModels(_Fs(), ["a\\shed.p3d"], looks.Looks(_Fs()))
+    chain = om.chain(0)
+    from heat3d_ext_arma3.models import _geometry
+    from heat3d_ext_arma3.odol import read_model
+
+    model = read_model(data)
+    each = [len(_geometry(model, i, {}, om.looks, {}, set(), lambda p: None, i).t) for i in range(4)]
+    assert each[0] > each[1] > each[2] > each[3] > 0
+    assert [len(m.t) for m in chain] == [each[0], each[2], each[3]]
+    assert om.chain(0) is chain  # read once
+    d = levelobjects.kind_distances(10.0, 3)
+    assert len(d) == 2 and d[0] < d[1]
+    # 10 m across, 240 px at the reference focal length: about 39 m.
+    assert d[0] == pytest.approx(10.0 * levelobjects.LOD_FOCAL_PX / levelobjects.SWITCH_PX[0], abs=0.01)
+    assert levelobjects.kind_distances(10.0, 1) == []

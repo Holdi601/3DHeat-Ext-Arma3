@@ -53,6 +53,16 @@ MAP_SIDE = 256
 MAP_BUDGET = 50_000_000
 #: A visual level's bytes in the file per triangle, about (for the plan, before a level is decoded).
 BYTES_PER_TRI = 33
+#: Placed models as instanced kinds (the default, `write_level_glb(instanced=True)`): each model once in its chain of
+#: the game's visual levels - from the finest with at most KIND_FINEST triangles, each next one kept when it has at
+#: most KIND_STEP of the one before, KIND_SHAPES at most - and every placement an instance. A shape hands over to the
+#: next where the model would stand SWITCH_PX[i] pixels across on the reference screen (LOD_FOCAL_PX: 1080 lines,
+#: 60 degrees high), as the game swaps a model's levels by its size on screen.
+KIND_FINEST = 40_000
+KIND_STEP = 0.8
+KIND_SHAPES = 5
+SWITCH_PX = (240.0, 100.0, 40.0, 16.0)
+LOD_FOCAL_PX = 540.0 / np.tan(np.pi / 6)
 VEGETATION = re.compile(r"\\(plants|vegetation|tree|bush|plants_f|vegetation_f|plants2)(\\|_)|\\t_|\\b_", re.I)
 F = np.array([1.0, 1.0, -1.0])  # Arma's world (x east, y up, z north) -> the level's (z south)
 
@@ -86,6 +96,7 @@ class ObjectModels:
         self.veg_scale = 1.0
         self._tris: dict[int, list[int]] = {}
         self._mesh: dict[int, Mesh | None] = {}
+        self._chain: dict[int, list[Mesh]] = {}
         self._proxies: dict[str, object] = {}
 
     def _note(self, k: str, n: int = 1) -> None:
@@ -167,6 +178,43 @@ class ObjectModels:
                 self._proxies.pop(next(iter(self._proxies)))
         return self._proxies[sp]
 
+    def chain(self, mi: int) -> list[Mesh]:
+        """The model's shapes for an instanced kind, finest first (see KIND_FINEST): each in its binarised frame,
+        wound as stored. A model that does not read is its box; one that has nothing at all, no shape."""
+        if mi in self._chain:
+            return self._chain[mi]
+        from .models import _geometry, _visual
+
+        out: list[Mesh] = []
+        try:
+            model = self._read(mi)
+            vis = _visual(model)
+            est = [max(1, (model.ends[i] - model.starts[i]) // BYTES_PER_TRI) for i in vis]
+            first = next((k for k, x in enumerate(est) if x <= KIND_FINEST), len(est) - 1)
+            ks = [first]
+            for k in range(first + 1, len(est)):
+                if est[k] <= est[ks[-1]] * KIND_STEP:
+                    ks.append(k)
+            if len(ks) > KIND_SHAPES:
+                ks = ks[: KIND_SHAPES - 1] + ks[-1:]
+            for k in ks:
+                geo = _geometry(model, vis[k], {}, self.looks, {}, set(), self._load_proxy, k)
+                if not len(geo.t):
+                    continue
+                used, inv = np.unique(geo.t.reshape(-1), return_inverse=True)
+                out.append(Mesh(geo.v[used].astype(np.float32), inv.reshape(-1, 3), geo.c[used],
+                                geo.uv[used].astype(np.float32), geo.look.astype(np.int64)))
+            if not out:
+                self._note("model with nothing drawn at rest")
+        except Exception as exc:  # noqa: BLE001 - one model never stops the level
+            self._note(f"model not read ({type(exc).__name__})")
+            out = []
+        if not out and self.boxes.get(mi) is not None:
+            out = [box_mesh(*self.boxes[mi])]
+            self._note("models drawn as their box (not read)")
+        self._chain[mi] = out
+        return out
+
     def mesh(self, mi: int, size: float) -> Mesh | None:
         """The model's faces at its planned level, in its binarised frame, wound as stored (outward positive)."""
         if mi in self._mesh:
@@ -215,6 +263,81 @@ def node_matrix(m: np.ndarray) -> list[float]:
     """glTF column-major matrix of a placement: the model's binarised frame -> the level's (x east, y up, z south)."""
     a, u, d, p = (np.asarray(m[i], np.float64) * F for i in range(4))
     return [round(float(x), 6) for x in (*a, 0.0, *u, 0.0, *d, 0.0, *p, 1.0)]
+
+
+G = np.array([-1.0, 1.0, 1.0])  # a mirrored placement's kind: its shapes mirrored once more, along x
+
+
+def kind_placements(ms: np.ndarray, mirrored: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Placements (n, 4, 3: aside, up, direction, position, Arma's world) as instances of a kind whose shapes are the
+    model's frame with z negated (and x too for a `mirrored` kind): A (n, 3, 3, det > 0, column vectors) and the
+    translation (n, 3), both in the level's frame."""
+    ms = np.asarray(ms, np.float64)
+    a = np.transpose(ms[:, :3, :], (0, 2, 1)) * F[None, :, None] * F[None, None, :]
+    if mirrored:
+        a = a * G[None, None, :]
+    return a, ms[:, 3, :] * F
+
+
+def kind_shape(v: np.ndarray, t: np.ndarray, mirrored: bool) -> tuple[np.ndarray, np.ndarray]:
+    """A model's faces (binarised frame, wound as stored) in its kind's frame: z negated (x too when mirrored), the
+    faces turned back where one mirror turned them."""
+    v = np.asarray(v, np.float32) * F.astype(np.float32)
+    if mirrored:
+        return v * G.astype(np.float32), np.asarray(t)
+    return v, np.asarray(t)[:, ::-1]
+
+
+def _quaternions(r: np.ndarray) -> np.ndarray:
+    """Rotation matrices (n, 3, 3), column vectors, as unit quaternions x y z w."""
+    n = len(r)
+    q = np.zeros((n, 4))
+    tr = r[:, 0, 0] + r[:, 1, 1] + r[:, 2, 2]
+    case = np.stack([tr, r[:, 0, 0], r[:, 1, 1], r[:, 2, 2]], 1).argmax(1)
+    for c in range(4):
+        s = case == c
+        if not s.any():
+            continue
+        x = r[s]
+        if c == 0:
+            k = np.sqrt(np.maximum(tr[s] + 1.0, 1e-12)) * 2
+            q[s] = np.stack([(x[:, 2, 1] - x[:, 1, 2]) / k, (x[:, 0, 2] - x[:, 2, 0]) / k,
+                             (x[:, 1, 0] - x[:, 0, 1]) / k, 0.25 * k], 1)
+        elif c == 1:
+            k = np.sqrt(np.maximum(1.0 + x[:, 0, 0] - x[:, 1, 1] - x[:, 2, 2], 1e-12)) * 2
+            q[s] = np.stack([0.25 * k, (x[:, 0, 1] + x[:, 1, 0]) / k, (x[:, 0, 2] + x[:, 2, 0]) / k,
+                             (x[:, 2, 1] - x[:, 1, 2]) / k], 1)
+        elif c == 2:
+            k = np.sqrt(np.maximum(1.0 + x[:, 1, 1] - x[:, 0, 0] - x[:, 2, 2], 1e-12)) * 2
+            q[s] = np.stack([(x[:, 0, 1] + x[:, 1, 0]) / k, 0.25 * k, (x[:, 1, 2] + x[:, 2, 1]) / k,
+                             (x[:, 0, 2] - x[:, 2, 0]) / k], 1)
+        else:
+            k = np.sqrt(np.maximum(1.0 + x[:, 2, 2] - x[:, 0, 0] - x[:, 1, 1], 1e-12)) * 2
+            q[s] = np.stack([(x[:, 0, 2] + x[:, 2, 0]) / k, (x[:, 1, 2] + x[:, 2, 1]) / k, 0.25 * k,
+                             (x[:, 1, 0] - x[:, 0, 1]) / k], 1)
+    return q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+
+
+def nearest_trs(a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each A (n, 3, 3, det > 0): the nearest rotation as a quaternion, the size along the model's axes, and
+    whether rotation times size gives A exactly (to 1e-4 of its size; a placement leaning with the ground is sheared
+    and is written as its rows)."""
+    u, _s, vt = np.linalg.svd(a)
+    r = u @ vt
+    bad = np.linalg.det(r) < 0
+    if bad.any():
+        u[bad, :, -1] *= -1
+        r = u @ vt
+    s = np.einsum("nji,nji->ni", r, a)
+    s = np.where(np.abs(s) > 1e-9, s, 1e-9)
+    err = np.abs(r * s[:, None, :] - a).max((1, 2))
+    return _quaternions(r), s, err <= 1e-4 * np.maximum(np.abs(a).max((1, 2)), 1e-9)
+
+
+def kind_distances(size: float, shapes: int) -> list[float]:
+    """Where each shape but the last hands over to the next (level metres at LOD_FOCAL_PX), for a model `size`
+    metres across."""
+    return [round(float(size * LOD_FOCAL_PX / SWITCH_PX[min(i, len(SWITCH_PX) - 1)]), 2) for i in range(shapes - 1)]
 
 
 def placements(wrp, keep: np.ndarray, boxes: dict) -> list[Placed]:
@@ -267,9 +390,13 @@ def _srgb_u8(col) -> np.ndarray:
 
 
 def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: list, objects: list[Placed],
-                    models: ObjectModels | None, looks: Looks | None, extras: dict, log=print) -> dict:
+                    models: ObjectModels | None, looks: Looks | None, extras: dict, log=print,
+                    instanced: bool = True) -> dict:
     """The level file: the base parts (ground with its colour map, water, roads: `heat3d_gamefiles.glb.Part`s over
-    `positions`), then each placed model's mesh once and a node per placement. Returns counts."""
+    `positions`), then the placed models: with `instanced` each model once in its chain of the game's levels as an
+    instanced kind (`EXT_mesh_gpu_instancing`, `props:<model>` or `plants:<model>`, `extras.lods`,
+    `extras.lodDistances`), every placement an instance; else each model's mesh once at its planned level and a node
+    per placement. Returns counts."""
     from heat3d_gamefiles.glb import compute_normals
 
     from .looks import encode
@@ -309,7 +436,14 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
     # placed models
     counts = {"placed": 0, "models": 0, "triangles": 0}
     images = None
-    if objects and models is not None and looks is not None:
+    if objects and models is not None and looks is not None and instanced:
+        images = Images(looks, IMAGE_SIDE, map_side=MAP_SIDE)
+        base_mat = len(gl_mats)
+        _write_kinds(b, nodes, meshes, objects, models, images, base_mat, counts, log)
+        if len(images.textures) > MANY_TEXTURES:
+            images.side = IMAGE_SIDE // 2
+        gl_mats += images.materials
+    elif objects and models is not None and looks is not None:
         distinct = {p.model for p in objects}
         side = IMAGE_SIDE
         images = Images(looks, side, map_side=MAP_SIDE)
@@ -356,6 +490,9 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
     gltf: dict = {"asset": {"version": "2.0", "generator": extras.get("source", ""), "extras": extras}, "scene": 0,
                   "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes, "meshes": meshes,
                   "materials": gl_mats}
+    if any("extensions" in n for n in nodes):
+        # Not required: a reader without it still shows each kind's finest shape once.
+        gltf["extensionsUsed"] = ["EXT_mesh_gpu_instancing"]
     enc = list(extra_images)
     if images is not None:
         obj = images.finish(IMAGE_BUDGET, MAP_BUDGET)
@@ -396,3 +533,74 @@ def write_level_glb(path: Path, positions: np.ndarray, uvs: np.ndarray, parts: l
     counts["bytes"] = total
     counts["texture failures"] = len(looks.failed) if looks is not None else 0
     return counts
+
+
+def _write_kinds(b: _Bin, nodes: list, meshes: list, objects: list[Placed], models: ObjectModels, images,
+                 base_mat: int, counts: dict, log) -> None:
+    """The placed models as instanced kinds: per model and handedness one node over its finest shape, its coarser
+    shapes' meshes in `extras.lods`, each placement an instance (translation, rotation, scale; `_ROW0`..`_ROW2` the
+    exact rows where those do not say it)."""
+    groups: dict[tuple[int, bool], list[Placed]] = {}
+    for p in objects:
+        groups.setdefault((p.model, bool(np.linalg.det(p.m[:3]) < 0)), []).append(p)
+    counts.update(kinds=0, trianglesFinest=0, trianglesCoarsest=0, shapes=0, models=len({m for m, _ in groups}))
+    done = 0
+    for (mi, mirrored), placed in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        chain = models.chain(mi)
+        done += 1
+        if log and done % 200 == 0:
+            log(f"  {done:,} of {len(groups):,} kinds read")
+        if not chain:
+            continue
+        ids, tris = [], []
+        for si, me in enumerate(chain):
+            v, t = kind_shape(me.v, me.t, mirrored)
+            prims = []
+            for lk in np.unique(me.look):
+                sel = t[me.look == lk]
+                used, inv = np.unique(sel.reshape(-1), return_inverse=True)
+                pv = np.ascontiguousarray(v[used], np.float32)
+                attrs = {"POSITION": b.acc(pv, "VEC3", 5126, minmax=True),
+                         "COLOR_0": b.acc(me.c[used], "VEC4", 5121, normalized=True)}
+                prim: dict = {"attributes": attrs, "indices": b.indices(inv.reshape(-1, 3), len(pv)), "mode": 4}
+                if lk >= 0:
+                    mi_ = images.material(int(lk), float(len(sel) * len(placed)), maps=si == 0)
+                    if "baseColorTexture" in images.materials[mi_]["pbrMetallicRoughness"]:
+                        attrs["TEXCOORD_0"] = b.acc(np.ascontiguousarray(me.uv[used], np.float32), "VEC2", 5126)
+                    prim["material"] = base_mat + mi_
+                prims.append(prim)
+            name = models.paths[mi].rsplit("\\", 1)[-1].removesuffix(".p3d")[:64]
+            meshes.append({"name": name if si == 0 else f"{name} lod{si}", "primitives": prims})
+            ids.append(len(meshes) - 1)
+            tris.append(int(len(me.t)))
+        ms = np.stack([p.m for p in placed])
+        a, tt = kind_placements(ms, mirrored)
+        q, sc, exact = nearest_trs(a)
+        attrs = {"TRANSLATION": b.acc(tt.astype(np.float32), "VEC3", 5126, minmax=True, target=0),
+                 "ROTATION": b.acc(q.astype(np.float32), "VEC4", 5126, target=0),
+                 "SCALE": b.acc(sc.astype(np.float32), "VEC3", 5126, target=0)}
+        if not exact.all():
+            rows = np.concatenate([a, tt[:, :, None]], 2).astype(np.float32)
+            for r in range(3):
+                attrs[f"_ROW{r}"] = b.acc(np.ascontiguousarray(rows[:, r, :]), "VEC4", 5126, target=0)
+        v0 = kind_shape(chain[0].v, chain[0].t, mirrored)[0].astype(np.float64)
+        top = float(np.max(v0 @ a[:, 1, :].T)) if len(v0) else 0.0
+        lo, hi = v0.min(0), v0.max(0)
+        veg = models.vegetation(mi)
+        name = models.paths[mi].rsplit("\\", 1)[-1].removesuffix(".p3d")
+        label = f"{'plants' if veg else 'props'}:{name}" + (" mirrored" if mirrored else "")
+        ex = {"kind": name, "family": "trees" if veg else "buildings", "lods": ids[1:],
+              "levels": [f"lod{i}" for i in range(len(ids))], "triangles": tris, "count": len(placed),
+              "height": round(max(top, 0.0), 3)}
+        if len(ids) > 1:
+            ex["lodDistances"] = kind_distances(float(np.linalg.norm(hi - lo)), len(ids))
+        if not veg:
+            ex["drawAs"] = "structure"
+        nodes.append({"name": label, "mesh": ids[0], "extensions": {"EXT_mesh_gpu_instancing": {"attributes": attrs}},
+                      "extras": ex})
+        counts["kinds"] += 1
+        counts["placed"] += len(placed)
+        counts["shapes"] += len(ids)
+        counts["trianglesFinest"] += tris[0] * len(placed)
+        counts["trianglesCoarsest"] += tris[-1] * len(placed)
+        counts["triangles"] += tris[0] * len(placed)

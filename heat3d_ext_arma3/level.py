@@ -251,10 +251,11 @@ GLB_GRID_WITH_TERRAIN = 2049
 def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = None, trees: bool = False,
            structures: bool = True, roads: bool = True, terrain: bool = True, meshes: bool = True,
            area: tuple[float, float, float, float] | None = None, level_tris: int | None = None,
-           log=print) -> tuple[Report, list[Path], Wrp]:
+           baked: bool = False, log=print) -> tuple[Report, list[Path], Wrp]:
     """Writes the level. `meshes`: the placed objects as their own models in their textures (`levelobjects.py`),
-    else as boxes; `area` (west, south, east, north in metres) writes only that piece of the terrain (no tiled
-    terrain), for samples."""
+    else as boxes: each model once in its chain of the game's levels, every placement an instance, or with `baked`
+    one level per model within the `level_tris` budget, a node per placement; `area` (west, south, east, north in
+    metres) writes only that piece of the terrain (no tiled terrain), for samples."""
     from heat3d_gamefiles.glb import Part, write_glb
 
     started = time.time()
@@ -353,10 +354,13 @@ def export(game: Game, world: World, out_dir: Path, *, max_grid: int | None = No
         objm = ObjectModels(game.fs, wrp.models, looks, boxes)
         placed = placements(wrp, keep, boxes)
         log(f"{world.id}: planning {len(placed):,} placed objects")
-        kept = objm.plan(placed, level_tris or LEVEL_TRIS)
-        extras.update(source=f"heat3d-arma3-maps {__version__}", objects="meshes")
+        if baked:
+            kept = objm.plan(placed, level_tris or LEVEL_TRIS)
+        else:  # each model once in its whole chain of levels: every placement kept
+            kept = [p for p in placed if objm.lod_tris(p.model) or boxes.get(p.model) is not None]
+        extras.update(source=f"heat3d-arma3-maps {__version__}", objects="meshes" if baked else "instanced")
         counts = write_level_glb(glb, np.concatenate(positions), np.concatenate(uvs), parts, kept, objm, looks,
-                                 extras, log=log)
+                                 extras, log=log, instanced=not baked)
         report.objects_drawn = counts
         report.notes += [f"{v:,} {k}" for k, v in sorted(objm.report.items())]
         if looks.failed:
