@@ -85,3 +85,15 @@ def test_object_records(tmp_path):
     assert n == 1 and got[0]["x"] == 1500 and got[0]["model"] == 0 and got[0]["y"] == 12.5
     off, n = by_cell[(0, 0)]
     assert np.frombuffer(data, T.RECORD, count=n, offset=off)[0]["model"] == 1
+
+
+def test_road_false_easting():
+    """A road file written from 200,000 east is moved onto the terrain, also with its last points just past the edge."""
+    from heat3d_ext_arma3.level import FALSE_EASTING, easting_shift
+
+    size = 12800.0
+    assert easting_shift([200100.0, 212802.0], size) == FALSE_EASTING  # 2 m past the edge
+    assert easting_shift([199998.0, 205000.0], size) == FALSE_EASTING
+    assert easting_shift([100.0, 12000.0], size) == 0.0  # already on the terrain
+    assert easting_shift([200100.0, 260000.0], size) == 0.0  # not this terrain's roads
+    assert easting_shift([], size) == 0.0

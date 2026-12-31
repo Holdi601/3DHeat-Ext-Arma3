@@ -117,6 +117,22 @@ def _sea(heights: np.ndarray, spacing: float, per: int = 8) -> tuple[np.ndarray,
     return grid.reshape(-1, 3)[used], remap[faces]
 
 
+#: The false easting some worlds' road files are written with: their east runs from 200,000.
+FALSE_EASTING = 200_000.0
+#: How far past the terrain's edge a road file's east may reach and still be read as shifted: a road's last point lies
+#: a few metres outside the heightfield (2 m in one world), and with no room for that its whole network stayed 200 km
+#: east of the level and made the level's box 17 times as wide.
+EDGE_SLACK = 500.0
+
+
+def easting_shift(xs, size: float) -> float:
+    """What to take off a road file's east: `FALSE_EASTING` when all of it lies within the terrain from there, else 0."""
+    if not len(xs):
+        return 0.0
+    lo, hi = min(xs), max(xs)
+    return FALSE_EASTING if lo >= FALSE_EASTING - EDGE_SLACK and hi - FALSE_EASTING <= size + EDGE_SLACK else 0.0
+
+
 def road_segments(game: Game, world: World, size: float, report: Report) -> np.ndarray:
     """The road network as (n, 5) segments: east, north of each end, then the width, in metres."""
     path = roads_path(world)
@@ -130,8 +146,7 @@ def road_segments(game: Game, world: World, size: float, report: Report) -> np.n
     except (ValueError, PboError, Encrypted) as exc:
         report.notes.append(f"road network not readable: {exc}")
         return np.zeros((0, 5), np.float64)
-    xs = [p[0] for rec in lines for part in rec for p in part]
-    shift = 200000.0 if xs and min(xs) >= 200000.0 and max(xs) - 200000.0 <= size + 1 else 0.0
+    shift = easting_shift([p[0] for rec in lines for part in rec for p in part], size)
     segs = []
     for i, rec in enumerate(lines):
         row = rows[i] if i < len(rows) else {}

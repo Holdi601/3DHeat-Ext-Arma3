@@ -15,6 +15,9 @@
 
 ### Details
 
+- Roads written from 200,000 east (a false easting) are moved onto the terrain also when their last points lie a
+  little past its edge: one world's whole road network stood 200 km east of its level, and its level's box was 17 times
+  as wide as the terrain. Only levels with such a road file change.
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.
