@@ -1,14 +1,21 @@
 # Changelog
 
 
-## Unreleased
+## 0.14.0
+
+**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
+Versions before this one close when they try to update themselves, and stay the old version.
+
+1. Close the program.
+2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
+3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
+
+You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
+updated by the app; there is nothing to do.
 
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.
-
-## 0.14.0
-
 - Levels: every placed model is written once in its chain of the game's own visual levels (the finest with at most
   40,000 triangles, then each clearly coarser one, five at most) as an instanced kind (`props:<model>`,
   `plants:<model>`: glTF `EXT_mesh_gpu_instancing`, `extras.lods`, `extras.lodDistances`), every placement an
@@ -16,6 +23,9 @@
   Level detail Full, Auto and Simplified now differ. Before, one level per model within a 12-million-triangle budget
   was copied to every placement (frame drops on a whole island). `--baked` keeps the old way. Levels written
   before 0.14.0 count as outdated (level format 5).
+- A check for new maps reads a game's item lists and hashes its big archives again only when the game or the tool changed,
+  and no longer holds the PC up while it runs.
+
 ## 0.13.0
 
 - `models soldiers`: ten more roles per side (marksman, sniper, spotter, assistant autorifleman `mgAssist`, missile
