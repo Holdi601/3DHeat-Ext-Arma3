@@ -1,6 +1,7 @@
 {
   "format": "3dheat-plugin",
   "version": 1,
+  "app": "0.3.0",
   "id": "arma3",
   "name": "Arma 3",
   "kind": "game",
